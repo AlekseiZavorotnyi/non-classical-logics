@@ -1,0 +1,22 @@
+name: fisher_fuzzy_flutter
+description: Flutter app for variant 11 - Fisher z-distribution fuzzy numbers
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  path_provider: ^2.1.5
+  fisher_core:
+    path: packages/fisher_core
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
