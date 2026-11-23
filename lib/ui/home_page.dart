@@ -18,7 +18,7 @@ class _HomePageState extends State<HomePage> {
   ];
   final _log = ['Журнал. Вариант 11 — Z-распределение Фишера'];
   List<FuzzyNumber> _generated = [];
-  FuzzyClusterResult? _clusters;
+  int _nextManualId = 1;
   int _page = 0;
   bool _saving = false;
 
@@ -32,18 +32,35 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _setNumbers(List<FuzzyNumber> values) {
-    setState(() {
-      _generated = values;
-      _clusters = null;
-    });
+    setState(() => _generated = values);
     _record('Сгенерирован набор из ${values.length} величин\n'
         '${values.map(_describe).join('\n')}');
   }
 
-  void _setClusters(FuzzyClusterResult result) {
-    setState(() => _clusters = result);
+  void _addNumber(FuzzyNumber value) {
+    final label = 'M${_nextManualId.toString().padLeft(3, '0')}';
+    final added = FuzzyNumber(
+      label: label,
+      points: value.points,
+      k1: value.k1,
+      k2: value.k2,
+      scale: value.scale,
+    );
+    setState(() {
+      _nextManualId++;
+      _generated = [..._generated, added];
+    });
+    _record('В набор добавлена величина ${_describe(added)}');
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Величина $label добавлена в набор.')),
+    );
+  }
+
+  void _recordClusters(FuzzyClusterResult result) {
     final groups = result.members;
-    _record('Кластеризация k-means. Групп: ${groups.length}\n'
+    final criterion = _criterionLabel(result.criterion);
+    _record(
+        'Кластеризация k-means. Критерий: $criterion. Групп: ${groups.length}\n'
         '${List.generate(groups.length, (i) {
       final labels = groups[i].map((index) => _generated[index].label);
       return 'Кластер ${i + 1}: ${labels.join(', ')}';
@@ -70,43 +87,54 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Нечёткие величины · вариант 11'),
-        actions: [
-          IconButton(
-            tooltip: 'Сохранить журнал',
-            onPressed: _saving ? null : _saveLog,
-            icon: const Icon(Icons.save_alt),
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Нечёткие величины · вариант 11'),
+          actions: [
+            IconButton(
+              tooltip: 'Сохранить журнал',
+              onPressed: _saving ? null : _saveLog,
+              icon: const Icon(Icons.save_alt),
+            ),
+          ],
+          bottom: TabBar(
+            onTap: (index) {
+              FocusManager.instance.primaryFocus?.unfocus();
+              ScaffoldMessenger.of(context).hideCurrentSnackBar();
+              setState(() => _page = index);
+            },
+            tabs: const [
+              Tab(text: 'Величины и операции'),
+              Tab(text: 'Набор и кластеры'),
+            ],
           ),
-        ],
-      ),
-      body: IndexedStack(
-        index: _page,
-        children: [
-          DistributionPage(numbers: _manual, onAssigned: _assign),
-          OperationsPage(numbers: [..._manual, ..._generated], onLog: _record),
-          GeneratorPage(numbers: _generated, onGenerated: _setNumbers),
-          ClusteringPage(
-            numbers: _generated,
-            result: _clusters,
-            onClustered: _setClusters,
-          ),
-        ],
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _page,
-        onDestinationSelected: (index) => setState(() => _page = index),
-        destinations: const [
-          NavigationDestination(
-              icon: Icon(Icons.show_chart), label: 'Величины'),
-          NavigationDestination(
-              icon: Icon(Icons.calculate_outlined), label: 'Операции'),
-          NavigationDestination(
-              icon: Icon(Icons.auto_awesome), label: 'Генерация'),
-          NavigationDestination(
-              icon: Icon(Icons.hub_outlined), label: 'Кластеры'),
-        ],
+        ),
+        body: IndexedStack(
+          index: _page,
+          children: [
+            _Workspace(
+              key: const PageStorageKey('values'),
+              first: _DistributionSection(
+                numbers: _manual,
+                onAssigned: _assign,
+                onAdded: _generated.isEmpty ? null : _addNumber,
+              ),
+              second: _OperationsSection(
+                numbers: [..._manual, ..._generated],
+                onLog: _record,
+              ),
+            ),
+            _Workspace(
+              key: const PageStorageKey('dataset'),
+              first: _GeneratorSection(
+                  numbers: _generated, onGenerated: _setNumbers),
+              second: _ClusteringSection(
+                  numbers: _generated, onClustered: _recordClusters),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -116,21 +144,22 @@ String _describe(FuzzyNumber value) {
   return '${value.label}: k₁=${value.k1}, k₂=${value.k2}, масштаб=${value.scale}';
 }
 
-class DistributionPage extends StatefulWidget {
-  const DistributionPage({
-    super.key,
+class _DistributionSection extends StatefulWidget {
+  const _DistributionSection({
     required this.numbers,
     required this.onAssigned,
+    required this.onAdded,
   });
 
   final List<FuzzyNumber> numbers;
   final void Function(int, FuzzyNumber) onAssigned;
+  final ValueChanged<FuzzyNumber>? onAdded;
 
   @override
-  State<DistributionPage> createState() => _DistributionPageState();
+  State<_DistributionSection> createState() => _DistributionSectionState();
 }
 
-class _DistributionPageState extends State<DistributionPage> {
+class _DistributionSectionState extends State<_DistributionSection> {
   final _k1 = TextEditingController();
   final _k2 = TextEditingController();
   final _scale = TextEditingController();
@@ -158,19 +187,23 @@ class _DistributionPageState extends State<DistributionPage> {
     _scale.text = number.scale.toString();
   }
 
-  void _assign() {
+  FuzzyNumber _readValue() {
+    final scale = double.tryParse(_scale.text.trim().replaceAll(',', '.'));
+    if (scale == null) {
+      throw const FormatException('Введите числовой масштаб.');
+    }
+    return FuzzyNumber.fromDistribution(
+      label: widget.numbers[_selected].label,
+      k1: _readInt(_k1, 'k₁'),
+      k2: _readInt(_k2, 'k₂'),
+      scale: scale,
+    );
+  }
+
+  void _submit(ValueChanged<FuzzyNumber> action) {
     try {
-      final scale = double.tryParse(_scale.text.trim().replaceAll(',', '.'));
-      if (scale == null) {
-        throw const FormatException('Введите числовой масштаб.');
-      }
-      final value = FuzzyNumber.fromDistribution(
-        label: widget.numbers[_selected].label,
-        k1: _readInt(_k1, 'k₁'),
-        k2: _readInt(_k2, 'k₂'),
-        scale: scale,
-      );
-      widget.onAssigned(_selected, value);
+      action(_readValue());
+      FocusManager.instance.primaryFocus?.unfocus();
       setState(() => _error = null);
     } catch (error) {
       setState(() => _error = _message(error));
@@ -180,10 +213,9 @@ class _DistributionPageState extends State<DistributionPage> {
   @override
   Widget build(BuildContext context) {
     final value = widget.numbers[_selected];
-    return _PageFrame(
+    return _Section(
+      title: 'Z-распределение Фишера',
       children: [
-        Text('Z-распределение Фишера',
-            style: Theme.of(context).textTheme.headlineSmall),
         _Panel(
           children: [
             SegmentedButton<int>(
@@ -209,8 +241,23 @@ class _DistributionPageState extends State<DistributionPage> {
                 _Input(label: 'Масштаб', controller: _scale, decimal: true),
               ],
             ),
-            FilledButton(
-                onPressed: _assign, child: const Text('Присвоить величину')),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton(
+                  onPressed: () =>
+                      _submit((value) => widget.onAssigned(_selected, value)),
+                  child: const Text('Присвоить величину'),
+                ),
+                OutlinedButton(
+                  onPressed: widget.onAdded == null
+                      ? null
+                      : () => _submit(widget.onAdded!),
+                  child: const Text('Добавить в набор'),
+                ),
+              ],
+            ),
             if (_error != null) _ErrorText(_error!),
           ],
         ),
@@ -227,17 +274,17 @@ class _DistributionPageState extends State<DistributionPage> {
   }
 }
 
-class OperationsPage extends StatefulWidget {
-  const OperationsPage({super.key, required this.numbers, required this.onLog});
+class _OperationsSection extends StatefulWidget {
+  const _OperationsSection({required this.numbers, required this.onLog});
 
   final List<FuzzyNumber> numbers;
   final ValueChanged<String> onLog;
 
   @override
-  State<OperationsPage> createState() => _OperationsPageState();
+  State<_OperationsSection> createState() => _OperationsSectionState();
 }
 
-class _OperationsPageState extends State<OperationsPage> {
+class _OperationsSectionState extends State<_OperationsSection> {
   int _first = 0;
   int _second = 1;
   FuzzyOperation _operation = FuzzyOperation.add;
@@ -246,7 +293,7 @@ class _OperationsPageState extends State<OperationsPage> {
   String? _error;
 
   @override
-  void didUpdateWidget(covariant OperationsPage oldWidget) {
+  void didUpdateWidget(covariant _OperationsSection oldWidget) {
     super.didUpdateWidget(oldWidget);
     final oldFirst = oldWidget.numbers[_first];
     final oldSecond = oldWidget.numbers[_second];
@@ -331,10 +378,9 @@ class _OperationsPageState extends State<OperationsPage> {
   @override
   Widget build(BuildContext context) {
     final result = _result;
-    return _PageFrame(
+    return _Section(
+      title: 'Операции над величинами',
       children: [
-        Text('Операции над величинами',
-            style: Theme.of(context).textTheme.headlineSmall),
         _Panel(
           children: [
             _operand('Первая величина', _first, (value) => _first = value),
@@ -399,18 +445,17 @@ class _OperationsPageState extends State<OperationsPage> {
   }
 }
 
-class GeneratorPage extends StatefulWidget {
-  const GeneratorPage(
-      {super.key, required this.numbers, required this.onGenerated});
+class _GeneratorSection extends StatefulWidget {
+  const _GeneratorSection({required this.numbers, required this.onGenerated});
 
   final List<FuzzyNumber> numbers;
   final ValueChanged<List<FuzzyNumber>> onGenerated;
 
   @override
-  State<GeneratorPage> createState() => _GeneratorPageState();
+  State<_GeneratorSection> createState() => _GeneratorSectionState();
 }
 
-class _GeneratorPageState extends State<GeneratorPage> {
+class _GeneratorSectionState extends State<_GeneratorSection> {
   final _count = TextEditingController(text: '150');
   final _k1 = TextEditingController(text: '6');
   final _k2 = TextEditingController(text: '10');
@@ -440,10 +485,9 @@ class _GeneratorPageState extends State<GeneratorPage> {
 
   @override
   Widget build(BuildContext context) {
-    return _PageFrame(
+    return _Section(
+      title: 'Набор величин',
       children: [
-        Text('Генерация набора',
-            style: Theme.of(context).textTheme.headlineSmall),
         _Panel(
           children: [
             Wrap(
@@ -466,28 +510,36 @@ class _GeneratorPageState extends State<GeneratorPage> {
         if (widget.numbers.isNotEmpty)
           _Panel(
             children: [
-              Text('Создано величин: ${widget.numbers.length}'),
-              Text(
-                  'k₁ = ${widget.numbers.first.k1}, k₂ = ${widget.numbers.first.k2}'),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: DataTable(
-                  columns: const [
-                    DataColumn(label: Text('Величина')),
-                    DataColumn(label: Text('Масштаб'), numeric: true),
-                    DataColumn(label: Text('Центроид'), numeric: true),
-                  ],
-                  rows: [
-                    for (final value in widget.numbers)
-                      DataRow(
-                        cells: [
-                          DataCell(Text(value.label)),
-                          DataCell(Text(value.scale!.toStringAsPrecision(6))),
-                          DataCell(Text(value.centroid.toStringAsPrecision(6))),
-                        ],
-                      ),
-                  ],
-                ),
+              ExpansionTile(
+                key: const PageStorageKey('number-table'),
+                title: Text('Величин в наборе: ${widget.numbers.length}'),
+                tilePadding: EdgeInsets.zero,
+                children: [
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: DataTable(
+                      columnSpacing: 20,
+                      columns: const [
+                        DataColumn(label: Text('Величина')),
+                        DataColumn(label: Text('k₁'), numeric: true),
+                        DataColumn(label: Text('k₂'), numeric: true),
+                        DataColumn(label: Text('Масштаб'), numeric: true),
+                        DataColumn(label: Text('Центроид'), numeric: true),
+                      ],
+                      rows: [
+                        for (final value in widget.numbers)
+                          DataRow(cells: [
+                            DataCell(Text(value.label)),
+                            DataCell(Text('${value.k1}')),
+                            DataCell(Text('${value.k2}')),
+                            DataCell(Text(value.scale!.toStringAsPrecision(6))),
+                            DataCell(
+                                Text(value.centroid.toStringAsPrecision(6))),
+                          ]),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -496,24 +548,27 @@ class _GeneratorPageState extends State<GeneratorPage> {
   }
 }
 
-class ClusteringPage extends StatefulWidget {
-  const ClusteringPage({
-    super.key,
-    required this.numbers,
-    required this.result,
-    required this.onClustered,
-  });
+String _criterionLabel(FuzzyClusterCriterion criterion) {
+  return switch (criterion) {
+    FuzzyClusterCriterion.profile => 'По профилю принадлежности',
+    FuzzyClusterCriterion.centroid => 'По центроиду',
+  };
+}
+
+class _ClusteringSection extends StatefulWidget {
+  const _ClusteringSection({required this.numbers, required this.onClustered});
 
   final List<FuzzyNumber> numbers;
-  final FuzzyClusterResult? result;
   final ValueChanged<FuzzyClusterResult> onClustered;
 
   @override
-  State<ClusteringPage> createState() => _ClusteringPageState();
+  State<_ClusteringSection> createState() => _ClusteringSectionState();
 }
 
-class _ClusteringPageState extends State<ClusteringPage> {
+class _ClusteringSectionState extends State<_ClusteringSection> {
   final _count = TextEditingController(text: '3');
+  FuzzyClusterCriterion _criterion = FuzzyClusterCriterion.profile;
+  FuzzyClusterResult? _result;
   String? _error;
 
   @override
@@ -523,38 +578,84 @@ class _ClusteringPageState extends State<ClusteringPage> {
   }
 
   @override
-  void didUpdateWidget(covariant ClusteringPage oldWidget) {
+  void didUpdateWidget(covariant _ClusteringSection oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.numbers != widget.numbers) _error = null;
+    if (oldWidget.numbers != widget.numbers) {
+      _result = null;
+      _error = null;
+    }
   }
 
   void _cluster() {
     try {
       final result = FuzzyClusterer.cluster(
         widget.numbers,
+        criterion: _criterion,
         clusterCount: _readInt(_count, 'Количество кластеров'),
       );
+      setState(() {
+        _result = result;
+        _error = null;
+      });
+      FocusManager.instance.primaryFocus?.unfocus();
       widget.onClustered(result);
-      setState(() => _error = null);
     } catch (error) {
-      setState(() => _error = _message(error));
+      setState(() {
+        _result = null;
+        _error = _message(error);
+      });
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final groups = widget.result?.members ?? [];
-    return _PageFrame(
+    final result = _result;
+    final groups = result?.members;
+    return _Section(
+      title: 'Кластерный анализ',
       children: [
-        Text('Кластерный анализ',
-            style: Theme.of(context).textTheme.headlineSmall),
         _Panel(
           children: [
-            const Text(
-                'Метод k-means, евклидово расстояние по стандартизированным признакам.'),
-            Text('Величин в наборе: ${widget.numbers.length}'),
+            InputDecorator(
+              decoration: const InputDecoration(
+                labelText: 'Критерий',
+                border: OutlineInputBorder(),
+              ),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<FuzzyClusterCriterion>(
+                  value: _criterion,
+                  isExpanded: true,
+                  isDense: true,
+                  items: [
+                    for (final criterion in FuzzyClusterCriterion.values)
+                      DropdownMenuItem(
+                        value: criterion,
+                        child: Text(_criterionLabel(criterion)),
+                      ),
+                  ],
+                  onChanged: (criterion) {
+                    if (criterion == null || criterion == _criterion) return;
+                    setState(() {
+                      _criterion = criterion;
+                      _result = null;
+                      _error = null;
+                    });
+                  },
+                ),
+              ),
+            ),
             _Input(
-                label: 'Количество кластеров', controller: _count, width: 200),
+              label: 'Количество кластеров',
+              controller: _count,
+              width: 200,
+              onChanged: (_) {
+                if (_result == null && _error == null) return;
+                setState(() {
+                  _result = null;
+                  _error = null;
+                });
+              },
+            ),
             FilledButton(
               onPressed: widget.numbers.isEmpty ? null : _cluster,
               child: const Text('Выполнить кластеризацию'),
@@ -564,17 +665,122 @@ class _ClusteringPageState extends State<ClusteringPage> {
             if (_error != null) _ErrorText(_error!),
           ],
         ),
-        if (groups.isNotEmpty) Text('Кластеров: ${groups.length}'),
-        for (var i = 0; i < groups.length; i++)
+        if (groups != null)
           _Panel(
             children: [
-              Text('Кластер ${i + 1}: ${groups[i].length} величин'),
-              Text(groups[i]
-                  .map((index) => widget.numbers[index].label)
-                  .join(', ')),
+              Text('Кластеров: ${groups.length}'),
+              Text(result!.criterion == FuzzyClusterCriterion.profile
+                  ? 'На диаграмме профили показаны по их центроидам.'
+                  : 'Каждая точка соответствует одной величине.'),
+              _ClusterChart(
+                centroids:
+                    widget.numbers.map((value) => value.centroid).toList(),
+                groups: groups,
+              ),
+              ExpansionTile(
+                key: const PageStorageKey('cluster-members'),
+                title: const Text('Состав кластеров'),
+                tilePadding: EdgeInsets.zero,
+                expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (var i = 0; i < groups.length; i++)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: Text('Кластер ${i + 1} (${groups[i].length}): '
+                          '${groups[i].map((index) => widget.numbers[index].label).join(', ')}'),
+                    ),
+                ],
+              ),
             ],
           ),
       ],
+    );
+  }
+}
+
+class _ClusterChart extends StatelessWidget {
+  const _ClusterChart({required this.centroids, required this.groups});
+
+  final List<double> centroids;
+  final List<List<int>> groups;
+
+  @override
+  Widget build(BuildContext context) {
+    final sorted = [...centroids]..sort();
+    final minimum = sorted.first;
+    final maximum = sorted.last;
+    final extent = maximum - minimum;
+    final theme = Theme.of(context);
+    final labelStyle = theme.textTheme.labelSmall;
+    return Semantics(
+      key: const ValueKey('cluster-chart'),
+      container: true,
+      excludeSemantics: true,
+      image: true,
+      label: 'Диаграмма кластеров по центроидам',
+      child: Column(
+        children: [
+          for (var i = 0; i < groups.length; i++)
+            Row(
+              children: [
+                SizedBox(width: 28, child: Text('${i + 1}', style: labelStyle)),
+                Expanded(
+                  child: SizedBox(
+                    height: 28,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Center(
+                          child: Divider(
+                            height: 1,
+                            color: theme.colorScheme.outlineVariant,
+                          ),
+                        ),
+                        for (var j = 0; j < groups[i].length; j++)
+                          Align(
+                            alignment: Alignment(
+                              extent == 0
+                                  ? 0.0
+                                  : 2.0 *
+                                          ((centroids[groups[i][j]] - minimum) /
+                                              extent) -
+                                      1.0,
+                              ((j % 5) - 2) * 0.24,
+                            ),
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: HSVColor.fromAHSV(
+                                  0.85,
+                                  (222 + i * 137.508) % 360,
+                                  0.78,
+                                  0.72,
+                                ).toColor(),
+                              ),
+                              child: const SizedBox.square(dimension: 6),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          Padding(
+            padding: const EdgeInsets.only(left: 28, top: 4),
+            child: extent == 0
+                ? Text(minimum.toStringAsPrecision(4), style: labelStyle)
+                : Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(minimum.toStringAsPrecision(4), style: labelStyle),
+                      Text(maximum.toStringAsPrecision(4), style: labelStyle),
+                    ],
+                  ),
+          ),
+          Text('Центроид', style: labelStyle),
+        ],
+      ),
     );
   }
 }
@@ -596,23 +802,62 @@ String _message(Object error) {
   };
 }
 
-class _PageFrame extends StatelessWidget {
-  const _PageFrame({required this.children});
+class _Workspace extends StatelessWidget {
+  const _Workspace({super.key, required this.first, required this.second});
 
-  final List<Widget> children;
+  final Widget first;
+  final Widget second;
 
   @override
   Widget build(BuildContext context) {
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1080),
-        child: ListView.separated(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
-          itemCount: children.length,
-          separatorBuilder: (context, index) => const SizedBox(height: 12),
-          itemBuilder: (_, index) => children[index],
+        constraints: const BoxConstraints(maxWidth: 1120),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            const padding = 16.0;
+            const gap = 16.0;
+            final available = constraints.maxWidth - padding * 2;
+            final width = available >= 760 ? (available - gap) / 2 : available;
+            return ListView(
+              key: PageStorageKey(key),
+              primary: false,
+              padding: const EdgeInsets.all(padding),
+              children: [
+                Wrap(
+                  spacing: gap,
+                  runSpacing: gap,
+                  children: [
+                    SizedBox(width: width, child: first),
+                    SizedBox(width: width, child: second),
+                  ],
+                ),
+              ],
+            );
+          },
         ),
       ),
+    );
+  }
+}
+
+class _Section extends StatelessWidget {
+  const _Section({required this.title, required this.children});
+
+  final String title;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+          child: Text(title, style: Theme.of(context).textTheme.titleLarge),
+        ),
+        ...children,
+      ],
     );
   }
 }
@@ -654,12 +899,14 @@ class _Input extends StatelessWidget {
     required this.controller,
     this.width = 140,
     this.decimal = false,
+    this.onChanged,
   });
 
   final String label;
   final TextEditingController controller;
   final double width;
   final bool decimal;
+  final ValueChanged<String>? onChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -667,6 +914,7 @@ class _Input extends StatelessWidget {
       width: width,
       child: TextField(
         controller: controller,
+        onChanged: onChanged,
         keyboardType: TextInputType.numberWithOptions(decimal: decimal),
         decoration: InputDecoration(
           labelText: label,

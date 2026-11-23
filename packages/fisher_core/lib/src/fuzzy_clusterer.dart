@@ -2,12 +2,17 @@ import 'dart:math';
 
 import 'fuzzy_number.dart';
 
+enum FuzzyClusterCriterion { profile, centroid }
+
 class FuzzyClusterResult {
   const FuzzyClusterResult(
-      {required this.assignments, required this.clusterCount});
+      {required this.assignments,
+      required this.clusterCount,
+      this.criterion = FuzzyClusterCriterion.profile});
 
   final List<int> assignments;
   final int clusterCount;
+  final FuzzyClusterCriterion criterion;
 
   List<List<int>> get members {
     final groups = List<List<int>>.generate(clusterCount, (_) => <int>[]);
@@ -26,6 +31,7 @@ class FuzzyClusterer {
   static FuzzyClusterResult cluster(
     List<FuzzyNumber> values, {
     required int clusterCount,
+    FuzzyClusterCriterion criterion = FuzzyClusterCriterion.profile,
     int maxIterations = 100,
     int? seed,
   }) {
@@ -38,7 +44,11 @@ class FuzzyClusterer {
           'Количество кластеров должно быть от 2 до числа элементов.');
     }
 
-    final raw = values.map((item) => item.clusteringFeatures()).toList();
+    final raw = switch (criterion) {
+      FuzzyClusterCriterion.profile =>
+        values.map((item) => item.clusteringFeatures()).toList(),
+      FuzzyClusterCriterion.centroid => _centroidFeatures(values),
+    };
     final featureCount = raw.first.length;
     final means = List<double>.filled(featureCount, 0.0);
     final deviations = List<double>.filled(featureCount, 0.0);
@@ -126,7 +136,17 @@ class FuzzyClusterer {
     }
     return FuzzyClusterResult(
         assignments: List<int>.unmodifiable(assignments),
-        clusterCount: clusterCount);
+        clusterCount: clusterCount,
+        criterion: criterion);
+  }
+
+  static List<List<double>> _centroidFeatures(List<FuzzyNumber> values) {
+    final centroids = values.map((value) => value.centroid).toList();
+    final scale =
+        centroids.fold(0.0, (largest, value) => max(largest, value.abs()));
+    return [
+      for (final value in centroids) [scale == 0 ? 0.0 : value / scale]
+    ];
   }
 
   static List<List<double>> _initializePlusPlus(
