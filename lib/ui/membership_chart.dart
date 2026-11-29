@@ -2,27 +2,38 @@ import 'package:flutter/material.dart';
 
 import 'package:fisher_core/fisher_core.dart';
 
-class MembershipChart extends StatelessWidget {
-  const MembershipChart({super.key, required this.points});
+class MembershipCurve {
+  const MembershipCurve(this.points, {this.color});
 
   final List<FuzzyPoint> points;
+  final Color? color;
+}
+
+class MembershipChart extends StatelessWidget {
+  MembershipChart({super.key, required List<FuzzyPoint> points})
+      : curves = [MembershipCurve(points)];
+
+  const MembershipChart.clustered({super.key, required this.curves});
+
+  final List<MembershipCurve> curves;
 
   @override
   Widget build(BuildContext context) {
+    if (curves.isEmpty) return const SizedBox.shrink();
     return SizedBox(
       height: 240,
       width: double.infinity,
       child: CustomPaint(
           painter:
-              _MembershipChartPainter(points, Theme.of(context).colorScheme)),
+              _MembershipChartPainter(curves, Theme.of(context).colorScheme)),
     );
   }
 }
 
 class _MembershipChartPainter extends CustomPainter {
-  _MembershipChartPainter(this.points, this.scheme);
+  _MembershipChartPainter(this.curves, this.scheme);
 
-  final List<FuzzyPoint> points;
+  final List<MembershipCurve> curves;
   final ColorScheme scheme;
 
   @override
@@ -35,8 +46,13 @@ class _MembershipChartPainter extends CustomPainter {
         Rect.fromLTRB(left, top, size.width - right, size.height - bottom);
     if (plot.width <= 1 || plot.height <= 1) return;
 
-    final minX = points.first.x;
-    final maxX = points.last.x;
+    var minX = curves.first.points.first.x;
+    var maxX = curves.first.points.last.x;
+    for (final curve in curves.skip(1)) {
+      if (curve.points.first.x < minX) minX = curve.points.first.x;
+      if (curve.points.last.x > maxX) maxX = curve.points.last.x;
+    }
+    final extent = maxX - minX;
 
     final gridPaint = Paint()
       ..color = scheme.outlineVariant
@@ -62,24 +78,31 @@ class _MembershipChartPainter extends CustomPainter {
     _drawText(canvas, 'x', Offset(plot.right - 8, plot.bottom + 18),
         scheme.onSurface, 11);
 
-    final path = Path();
-    for (var i = 0; i < points.length; i++) {
-      final point = points[i];
-      final x = plot.left + (point.x - minX) / (maxX - minX) * plot.width;
-      final y = plot.bottom - point.membership * plot.height;
-      if (i == 0) {
-        path.moveTo(x, y);
-      } else {
-        path.lineTo(x, y);
-      }
-    }
     final linePaint = Paint()
-      ..color = scheme.primary
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.3
+      ..strokeWidth = curves.length == 1 ? 2.3 : 1.2
       ..strokeJoin = StrokeJoin.round
       ..strokeCap = StrokeCap.round;
-    canvas.drawPath(path, linePaint);
+    canvas.save();
+    canvas.clipRect(plot.inflate(1.5));
+    for (final curve in curves) {
+      final path = Path();
+      for (var i = 0; i < curve.points.length; i++) {
+        final point = curve.points[i];
+        final fraction = extent == 0 ? 0.5 : (point.x - minX) / extent;
+        final x = plot.left + fraction * plot.width;
+        final y = plot.bottom - point.membership * plot.height;
+        if (i == 0) {
+          path.moveTo(x, y);
+        } else {
+          path.lineTo(x, y);
+        }
+      }
+      final color = curve.color ?? scheme.primary;
+      linePaint.color = curves.length == 1 ? color : color.withAlpha(150);
+      canvas.drawPath(path, linePaint);
+    }
+    canvas.restore();
   }
 
   void _drawText(
@@ -96,5 +119,5 @@ class _MembershipChartPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _MembershipChartPainter oldDelegate) =>
-      oldDelegate.points != points || oldDelegate.scheme != scheme;
+      oldDelegate.curves != curves || oldDelegate.scheme != scheme;
 }

@@ -508,40 +508,154 @@ class _GeneratorSectionState extends State<_GeneratorSection> {
           ],
         ),
         if (widget.numbers.isNotEmpty)
-          _Panel(
-            children: [
-              ExpansionTile(
-                key: const PageStorageKey('number-table'),
-                title: Text('Величин в наборе: ${widget.numbers.length}'),
-                tilePadding: EdgeInsets.zero,
-                children: [
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: DataTable(
-                      columnSpacing: 20,
-                      columns: const [
-                        DataColumn(label: Text('Величина')),
-                        DataColumn(label: Text('k₁'), numeric: true),
-                        DataColumn(label: Text('k₂'), numeric: true),
-                        DataColumn(label: Text('Масштаб'), numeric: true),
-                        DataColumn(label: Text('Центроид'), numeric: true),
-                      ],
-                      rows: [
-                        for (final value in widget.numbers)
-                          DataRow(cells: [
-                            DataCell(Text(value.label)),
-                            DataCell(Text('${value.k1}')),
-                            DataCell(Text('${value.k2}')),
-                            DataCell(Text(value.scale!.toStringAsPrecision(6))),
-                            DataCell(
-                                Text(value.centroid.toStringAsPrecision(6))),
-                          ]),
-                      ],
-                    ),
-                  ),
-                ],
+          _Panel(children: [_NumberSet(numbers: widget.numbers)]),
+      ],
+    );
+  }
+}
+
+class _NumberSet extends StatefulWidget {
+  const _NumberSet({required this.numbers});
+
+  final List<FuzzyNumber> numbers;
+
+  @override
+  State<_NumberSet> createState() => _NumberSetState();
+}
+
+class _NumberSetState extends State<_NumberSet> {
+  final _alpha = TextEditingController(text: '0,5');
+  final _percent = TextEditingController(text: '50');
+  ({double alpha, double percent})? _filter;
+  String? _error;
+
+  @override
+  void dispose() {
+    _alpha.dispose();
+    _percent.dispose();
+    super.dispose();
+  }
+
+  void _applyFilter() {
+    final alpha = double.tryParse(_alpha.text.trim().replaceAll(',', '.'));
+    final percent = double.tryParse(_percent.text.trim().replaceAll(',', '.'));
+    if (alpha == null || !alpha.isFinite || alpha <= 0 || alpha > 1) {
+      setState(() => _error = 'Укажите уровень 0 < α ≤ 1.');
+      return;
+    }
+    if (percent == null || !percent.isFinite || percent < 0 || percent > 100) {
+      setState(() => _error = 'Укажите процент от 0 до 100.');
+      return;
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _filter = (alpha: alpha, percent: percent);
+      _error = null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final numbers = widget.numbers;
+    final filter = _filter;
+    final widths = filter == null
+        ? null
+        : numbers.map((number) => number.alphaCutWidth(filter.alpha)).toList();
+    final maxWidth =
+        widths?.fold(0.0, (max, width) => width > max ? width : max) ?? 0.0;
+    final threshold = maxWidth * ((filter?.percent ?? 0) / 100);
+    final visible = [
+      for (var i = 0; i < numbers.length; i++)
+        if (widths == null || widths[i] > threshold) i,
+    ];
+
+    return ExpansionTile(
+      key: const PageStorageKey<String>('number-set-expanded'),
+      title: Text('Величин в наборе: ${numbers.length}'),
+      tilePadding: EdgeInsets.zero,
+      expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Фильтр по ширине α-среза',
+            style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          children: [
+            _Input(
+                key: const PageStorageKey<String>('number-set-alpha'),
+                label: 'Уровень α',
+                controller: _alpha,
+                width: 110,
+                decimal: true),
+            _Input(
+                key: const PageStorageKey<String>('number-set-percent'),
+                label: '% от максимума',
+                controller: _percent,
+                width: 145,
+                decimal: true),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          children: [
+            FilledButton.tonal(
+                onPressed: _applyFilter, child: const Text('Применить фильтр')),
+            if (filter != null)
+              TextButton(
+                onPressed: () => setState(() {
+                  _filter = null;
+                  _error = null;
+                }),
+                child: const Text('Сбросить фильтр'),
               ),
-            ],
+          ],
+        ),
+        if (_error != null) _ErrorText(_error!),
+        if (filter != null) ...[
+          const SizedBox(height: 8),
+          Text('Найдено: ${visible.length} из ${numbers.length}'),
+          Text(
+              'α = ${filter.alpha} · максимум: ${maxWidth.toStringAsPrecision(6)}'
+              ' · порог (${filter.percent}%): ${threshold.toStringAsPrecision(6)}'),
+        ],
+        if (visible.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 12),
+            child: Text('Нет величин с шириной α-среза выше порога.'),
+          )
+        else
+          SingleChildScrollView(
+            key: const PageStorageKey<String>('number-table-scroll'),
+            scrollDirection: Axis.horizontal,
+            child: DataTable(
+              columnSpacing: 20,
+              columns: [
+                ...const [
+                  DataColumn(label: Text('Величина')),
+                  DataColumn(label: Text('k₁'), numeric: true),
+                  DataColumn(label: Text('k₂'), numeric: true),
+                  DataColumn(label: Text('Масштаб'), numeric: true),
+                  DataColumn(label: Text('Центроид'), numeric: true),
+                ],
+                if (widths != null)
+                  const DataColumn(
+                      label: Text('Ширина α-среза'), numeric: true),
+              ],
+              rows: [
+                for (final i in visible)
+                  DataRow(cells: [
+                    DataCell(Text(numbers[i].label)),
+                    DataCell(Text('${numbers[i].k1}')),
+                    DataCell(Text('${numbers[i].k2}')),
+                    DataCell(Text(numbers[i].scale!.toStringAsPrecision(6))),
+                    DataCell(Text(numbers[i].centroid.toStringAsPrecision(6))),
+                    if (widths != null)
+                      DataCell(Text(widths[i].toStringAsPrecision(6))),
+                  ]),
+              ],
+            ),
           ),
       ],
     );
@@ -569,6 +683,7 @@ class _ClusteringSectionState extends State<_ClusteringSection> {
   final _count = TextEditingController(text: '3');
   FuzzyClusterCriterion _criterion = FuzzyClusterCriterion.profile;
   FuzzyClusterResult? _result;
+  int _shownCluster = -1;
   String? _error;
 
   @override
@@ -595,6 +710,7 @@ class _ClusteringSectionState extends State<_ClusteringSection> {
       );
       setState(() {
         _result = result;
+        _shownCluster = -1;
         _error = null;
       });
       FocusManager.instance.primaryFocus?.unfocus();
@@ -669,6 +785,50 @@ class _ClusteringSectionState extends State<_ClusteringSection> {
           _Panel(
             children: [
               Text('Кластеров: ${groups.length}'),
+              Text('График функций принадлежности',
+                  style: Theme.of(context).textTheme.titleSmall),
+              InputDecorator(
+                decoration: const InputDecoration(
+                  labelText: 'Кривые на графике',
+                  border: OutlineInputBorder(),
+                ),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<int>(
+                    value: _shownCluster,
+                    isExpanded: true,
+                    isDense: true,
+                    items: [
+                      const DropdownMenuItem(
+                          value: -1, child: Text('Все кластеры')),
+                      for (var i = 0; i < groups.length; i++)
+                        DropdownMenuItem(
+                          value: i,
+                          child: Row(
+                            children: [
+                              Icon(Icons.circle,
+                                  size: 10, color: _clusterColor(i)),
+                              const SizedBox(width: 8),
+                              Text('Кластер ${i + 1}'),
+                            ],
+                          ),
+                        ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) setState(() => _shownCluster = value);
+                    },
+                  ),
+                ),
+              ),
+              MembershipChart.clustered(
+                key: const ValueKey('cluster-membership-chart'),
+                curves: [
+                  for (var i = 0; i < groups.length; i++)
+                    if (_shownCluster == -1 || _shownCluster == i)
+                      for (final index in groups[i])
+                        MembershipCurve(widget.numbers[index].points,
+                            color: _clusterColor(i)),
+                ],
+              ),
               Text(result!.criterion == FuzzyClusterCriterion.profile
                   ? 'На диаграмме профили показаны по их центроидам.'
                   : 'Каждая точка соответствует одной величине.'),
@@ -696,6 +856,11 @@ class _ClusteringSectionState extends State<_ClusteringSection> {
       ],
     );
   }
+}
+
+Color _clusterColor(int index) {
+  return HSVColor.fromAHSV(0.85, (222 + index * 137.508) % 360, 0.78, 0.72)
+      .toColor();
 }
 
 class _ClusterChart extends StatelessWidget {
@@ -750,12 +915,7 @@ class _ClusterChart extends StatelessWidget {
                             child: DecoratedBox(
                               decoration: BoxDecoration(
                                 shape: BoxShape.circle,
-                                color: HSVColor.fromAHSV(
-                                  0.85,
-                                  (222 + i * 137.508) % 360,
-                                  0.78,
-                                  0.72,
-                                ).toColor(),
+                                color: _clusterColor(i),
                               ),
                               child: const SizedBox.square(dimension: 6),
                             ),
@@ -895,6 +1055,7 @@ class _Panel extends StatelessWidget {
 
 class _Input extends StatelessWidget {
   const _Input({
+    super.key,
     required this.label,
     required this.controller,
     this.width = 140,

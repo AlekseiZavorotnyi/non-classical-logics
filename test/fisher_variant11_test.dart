@@ -57,6 +57,18 @@ void main() {
     });
   });
 
+  test('alpha-cut width interpolates crossings and supports peak plateaus', () {
+    final profile = FuzzyNumber(label: 'A', points: const [
+      FuzzyPoint(0, 0),
+      FuzzyPoint(2, 1),
+      FuzzyPoint(3, 1),
+      FuzzyPoint(5, 0),
+    ]);
+    expect(profile.alphaCutWidth(0.5), closeTo(3, 1e-12));
+    expect(profile.alphaCutWidth(1), closeTo(1, 1e-12));
+    expect(() => profile.alphaCutWidth(0), throwsArgumentError);
+  });
+
   test('generator creates the requested number of fuzzy values', () {
     final values = FuzzyGenerator.generate(count: 100, k1: 6, k2: 10, seed: 7);
     expect(values.length, 100);

@@ -112,6 +112,26 @@ class FuzzyNumber {
         .toDouble();
   }
 
+  double alphaCutWidth(double alpha) {
+    if (!alpha.isFinite || alpha <= 0 || alpha > 1) {
+      throw ArgumentError.value(alpha, 'alpha', 'Укажите уровень 0 < α ≤ 1.');
+    }
+
+    var width = 0.0;
+    for (var i = 1; i < points.length; i++) {
+      final left = points[i - 1];
+      final right = points[i];
+      final low = math.min(left.membership, right.membership);
+      final high = math.max(left.membership, right.membership);
+      if (low >= alpha) {
+        width += right.x - left.x;
+      } else if (high > alpha) {
+        width += (right.x - left.x) * ((high - alpha) / (high - low));
+      }
+    }
+    return width;
+  }
+
   double get centroid {
     final xScale = math.max(minX.abs(), maxX.abs());
     if (xScale == 0) return peakX;
