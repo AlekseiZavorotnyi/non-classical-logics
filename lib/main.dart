@@ -14,7 +14,6 @@ class FisherFuzzyApp extends StatelessWidget {
   Widget build(BuildContext context) {
     const seed = Color(0xFF445BD8);
     return MaterialApp(
-      title: 'Нечёткие величины — вариант 11',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,

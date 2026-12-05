@@ -3,38 +3,56 @@ import 'package:flutter/material.dart';
 import 'package:fisher_core/fisher_core.dart';
 
 class MembershipCurve {
-  const MembershipCurve(this.points, {this.color});
+  const MembershipCurve(this.number, {this.color});
 
-  final List<FuzzyPoint> points;
+  final FuzzyNumber number;
   final Color? color;
 }
 
 class MembershipChart extends StatelessWidget {
-  MembershipChart({super.key, required List<FuzzyPoint> points})
-      : curves = [MembershipCurve(points)];
+  MembershipChart({
+    super.key,
+    required FuzzyNumber number,
+    required this.scale,
+    this.xRange,
+  })  : curves = [MembershipCurve(number)],
+        minimumMembership = null;
 
-  const MembershipChart.clustered({super.key, required this.curves});
+  const MembershipChart.clustered({
+    super.key,
+    required this.curves,
+    required this.scale,
+    this.minimumMembership,
+    this.xRange,
+  });
 
   final List<MembershipCurve> curves;
+  final double scale;
+  final double? minimumMembership;
+  final ({double start, double end})? xRange;
 
   @override
   Widget build(BuildContext context) {
     if (curves.isEmpty) return const SizedBox.shrink();
     return SizedBox(
-      height: 240,
+      height: 240 * scale,
       width: double.infinity,
       child: CustomPaint(
-          painter:
-              _MembershipChartPainter(curves, Theme.of(context).colorScheme)),
+        painter: _MembershipChartPainter(
+            curves, Theme.of(context).colorScheme, minimumMembership, xRange),
+      ),
     );
   }
 }
 
 class _MembershipChartPainter extends CustomPainter {
-  _MembershipChartPainter(this.curves, this.scheme);
+  _MembershipChartPainter(
+      this.curves, this.scheme, this.minimumMembership, this.xRange);
 
   final List<MembershipCurve> curves;
   final ColorScheme scheme;
+  final double? minimumMembership;
+  final ({double start, double end})? xRange;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -46,13 +64,21 @@ class _MembershipChartPainter extends CustomPainter {
         Rect.fromLTRB(left, top, size.width - right, size.height - bottom);
     if (plot.width <= 1 || plot.height <= 1) return;
 
-    var minX = curves.first.points.first.x;
-    var maxX = curves.first.points.last.x;
+    var minX = curves.first.number.minX;
+    var maxX = curves.first.number.maxX;
     for (final curve in curves.skip(1)) {
-      if (curve.points.first.x < minX) minX = curve.points.first.x;
-      if (curve.points.last.x > maxX) maxX = curve.points.last.x;
+      if (curve.number.minX < minX) minX = curve.number.minX;
+      if (curve.number.maxX > maxX) maxX = curve.number.maxX;
+    }
+    final range = xRange;
+    if (range != null) {
+      minX = range.start;
+      maxX = range.end;
     }
     final extent = maxX - minX;
+    double plotX(double x) =>
+        plot.left + (extent == 0 ? 0.5 : (x - minX) / extent) * plot.width;
+    double plotY(double membership) => plot.bottom - membership * plot.height;
 
     final gridPaint = Paint()
       ..color = scheme.outlineVariant
@@ -71,27 +97,48 @@ class _MembershipChartPainter extends CustomPainter {
         Offset(plot.left, plot.top), Offset(plot.left, plot.bottom), axisPaint);
     canvas.drawLine(Offset(plot.left, plot.bottom),
         Offset(plot.right, plot.bottom), axisPaint);
-    _drawText(canvas, minX.toStringAsPrecision(4),
-        Offset(plot.left - 4, plot.bottom + 7), scheme.onSurfaceVariant, 10);
-    _drawText(canvas, maxX.toStringAsPrecision(4),
-        Offset(plot.right - 32, plot.bottom + 7), scheme.onSurfaceVariant, 10);
+    final divisions = (plot.width / 80).floor().clamp(1, 6);
+    for (var i = 0; i <= divisions; i++) {
+      final t = i / divisions;
+      final x = plot.left + t * plot.width;
+      final value = i == divisions ? maxX : minX + t * extent;
+      canvas.drawLine(
+          Offset(x, plot.bottom), Offset(x, plot.bottom + 4), axisPaint);
+      _drawText(canvas, value.toStringAsPrecision(4),
+          Offset(x, plot.bottom + 7), scheme.onSurfaceVariant, 10,
+          centered: true, maxRight: size.width);
+    }
     _drawText(canvas, 'x', Offset(plot.right - 8, plot.bottom + 18),
         scheme.onSurface, 11);
 
+    final cutoff = minimumMembership;
+    if (cutoff != null) {
+      final y = plotY(cutoff);
+      final guide = Paint()..color = scheme.tertiary;
+      for (var x = plot.left; x < plot.right; x += 9) {
+        canvas.drawLine(
+            Offset(x, y), Offset((x + 5).clamp(x, plot.right), y), guide);
+      }
+    }
     final linePaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = curves.length == 1 ? 2.3 : 1.2
       ..strokeJoin = StrokeJoin.round
       ..strokeCap = StrokeCap.round;
     canvas.save();
-    canvas.clipRect(plot.inflate(1.5));
+    final clip = range == null
+        ? plot.inflate(4)
+        : Rect.fromLTRB(plot.left, plot.top - 4, plot.right, plot.bottom + 4);
+    canvas.clipRect(cutoff == null
+        ? clip
+        : Rect.fromLTRB(clip.left, clip.top, clip.right, plotY(cutoff)));
     for (final curve in curves) {
+      final points = curve.number.points;
       final path = Path();
-      for (var i = 0; i < curve.points.length; i++) {
-        final point = curve.points[i];
-        final fraction = extent == 0 ? 0.5 : (point.x - minX) / extent;
-        final x = plot.left + fraction * plot.width;
-        final y = plot.bottom - point.membership * plot.height;
+      for (var i = 0; i < points.length; i++) {
+        final point = points[i];
+        final x = plotX(point.x);
+        final y = plotY(point.membership);
         if (i == 0) {
           path.moveTo(x, y);
         } else {
@@ -99,25 +146,46 @@ class _MembershipChartPainter extends CustomPainter {
         }
       }
       final color = curve.color ?? scheme.primary;
-      linePaint.color = curves.length == 1 ? color : color.withAlpha(150);
+      linePaint.color =
+          curve.color ?? (curves.length == 1 ? color : color.withAlpha(150));
       canvas.drawPath(path, linePaint);
     }
     canvas.restore();
+    if (cutoff != null) {
+      final marker = Paint();
+      for (final curve in curves) {
+        marker.color = curve.color ?? scheme.primary;
+        for (final cut in curve.number.alphaCut(cutoff)) {
+          if (cut.start == cut.end) {
+            canvas.drawCircle(
+                Offset(plotX(cut.start), plotY(cutoff)), 2.5, marker);
+          }
+        }
+      }
+    }
   }
 
   void _drawText(
-      Canvas canvas, String text, Offset offset, Color color, double size) {
+      Canvas canvas, String text, Offset offset, Color color, double size,
+      {bool centered = false, double maxRight = double.infinity}) {
     final painter = TextPainter(
       text:
           TextSpan(text: text, style: TextStyle(color: color, fontSize: size)),
       textDirection: TextDirection.ltr,
       maxLines: 1,
     )..layout();
-    painter.paint(canvas, offset);
+    final x = centered
+        ? (offset.dx - painter.width / 2)
+            .clamp(0.0, (maxRight - painter.width).clamp(0.0, maxRight))
+        : offset.dx;
+    painter.paint(canvas, Offset(x, offset.dy));
     painter.dispose();
   }
 
   @override
   bool shouldRepaint(covariant _MembershipChartPainter oldDelegate) =>
-      oldDelegate.curves != curves || oldDelegate.scheme != scheme;
+      oldDelegate.curves != curves ||
+      oldDelegate.scheme != scheme ||
+      oldDelegate.minimumMembership != minimumMembership ||
+      oldDelegate.xRange != xRange;
 }

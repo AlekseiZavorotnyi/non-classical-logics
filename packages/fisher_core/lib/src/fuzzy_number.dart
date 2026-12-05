@@ -15,7 +15,6 @@ class FuzzyNumber {
     required List<FuzzyPoint> points,
     this.k1,
     this.k2,
-    this.scale,
   }) : points = List<FuzzyPoint>.unmodifiable(points) {
     if (this.points.length < 2) {
       throw ArgumentError('A fuzzy number must contain at least two points.');
@@ -26,14 +25,9 @@ class FuzzyNumber {
     required String label,
     required int k1,
     required int k2,
-    double scale = 1.0,
     int sampleCount = 121,
   }) {
     FisherDistribution.validateParameters(k1, k2);
-    if (!scale.isFinite || scale <= 0) {
-      throw ArgumentError.value(
-          scale, 'scale', 'Масштаб должен быть положительным конечным числом.');
-    }
     if (sampleCount < 2) {
       throw ArgumentError.value(
           sampleCount, 'sampleCount', 'At least two samples are required.');
@@ -59,22 +53,18 @@ class FuzzyNumber {
       }
       final density = FisherDistribution.pdf(x, k1: k1, k2: k2);
       final membership = (density / maximumDensity).clamp(0.0, 1.0).toDouble();
-      final scaledX = x * scale;
-      if (!scaledX.isFinite ||
-          (samples.isNotEmpty && scaledX <= samples.last.x)) {
-        throw ArgumentError('Масштаб выходит за числовой диапазон.');
+      if (!x.isFinite || (samples.isNotEmpty && x <= samples.last.x)) {
+        throw ArgumentError('Параметры выходят за числовой диапазон.');
       }
-      samples.add(FuzzyPoint(scaledX, membership));
+      samples.add(FuzzyPoint(x, membership));
     }
-    return FuzzyNumber(
-        label: label, points: samples, k1: k1, k2: k2, scale: scale);
+    return FuzzyNumber(label: label, points: samples, k1: k1, k2: k2);
   }
 
   final String label;
   final List<FuzzyPoint> points;
   final int? k1;
   final int? k2;
-  final double? scale;
 
   double get minX => points.first.x;
   double get maxX => points.last.x;
@@ -112,24 +102,54 @@ class FuzzyNumber {
         .toDouble();
   }
 
-  double alphaCutWidth(double alpha) {
-    if (!alpha.isFinite || alpha <= 0 || alpha > 1) {
-      throw ArgumentError.value(alpha, 'alpha', 'Укажите уровень 0 < α ≤ 1.');
+  /// Connected intervals of the piecewise-linear profile at or above [alpha].
+  List<({double start, double end})> alphaCut(double alpha) {
+    if (!alpha.isFinite || alpha < 0 || alpha > 1) {
+      throw ArgumentError.value(alpha, 'alpha', 'Укажите уровень 0 ≤ α ≤ 1.');
     }
 
-    var width = 0.0;
+    final intervals = <({double start, double end})>[];
     for (var i = 1; i < points.length; i++) {
       final left = points[i - 1];
       final right = points[i];
-      final low = math.min(left.membership, right.membership);
-      final high = math.max(left.membership, right.membership);
-      if (low >= alpha) {
-        width += right.x - left.x;
-      } else if (high > alpha) {
-        width += (right.x - left.x) * ((high - alpha) / (high - low));
+      final leftInside = left.membership >= alpha;
+      final rightInside = right.membership >= alpha;
+      if (!leftInside && !rightInside) continue;
+
+      var start = left.x;
+      var end = right.x;
+      if (leftInside != rightInside) {
+        final crossing = left.membership == alpha
+            ? left.x
+            : right.membership == alpha
+                ? right.x
+                : left.x +
+                    (right.x - left.x) *
+                        ((alpha - left.membership) /
+                            (right.membership - left.membership));
+        if (leftInside) {
+          end = crossing;
+        } else {
+          start = crossing;
+        }
+      }
+      if (intervals.isNotEmpty && intervals.last.end == start) {
+        intervals[intervals.length - 1] =
+            (start: intervals.last.start, end: end);
+      } else {
+        intervals.add((start: start, end: end));
       }
     }
-    return width;
+    return intervals;
+  }
+
+  double alphaCutWidth(double alpha) =>
+      alphaCut(alpha).fold(0.0, (width, cut) => width + (cut.end - cut.start));
+
+  /// The outer bounds of the cut, or null if no point reaches [alpha].
+  ({double start, double end})? alphaCutBounds(double alpha) {
+    final cuts = alphaCut(alpha);
+    return cuts.isEmpty ? null : (start: cuts.first.start, end: cuts.last.end);
   }
 
   double get centroid {
@@ -148,17 +168,5 @@ class FuzzyNumber {
     }
     if (area <= 0 || !area.isFinite) return peakX;
     return (firstMoment / area) * xScale;
-  }
-
-  List<double> clusteringFeatures({int curveSamples = 24}) {
-    final features = <double>[];
-    for (var i = 0; i < curveSamples; i++) {
-      final x = maxX * i / (curveSamples - 1);
-      features.add(membershipAt(x));
-    }
-    features.add(math.log(math.max(maxX, 1e-9)));
-    features.add(k1 == null ? 0.0 : math.log(k1!.toDouble()));
-    features.add(k2 == null ? 0.0 : math.log(k2!.toDouble()));
-    return features;
   }
 }

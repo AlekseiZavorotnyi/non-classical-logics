@@ -12,23 +12,14 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  final _manual = [
-    FuzzyNumber.fromDistribution(label: 'A', k1: 6, k2: 10),
-    FuzzyNumber.fromDistribution(label: 'B', k1: 6, k2: 10, scale: 1.5),
-  ];
-  final _log = ['Журнал. Вариант 11 — Z-распределение Фишера'];
+  final _log = ['Журнал. Z-распределение Фишера'];
   List<FuzzyNumber> _generated = [];
-  int _nextManualId = 1;
+  double _chartScale = 1;
   int _page = 0;
   bool _saving = false;
 
   void _record(String message) {
     _log.add('[${DateTime.now().toIso8601String()}] $message');
-  }
-
-  void _assign(int index, FuzzyNumber value) {
-    setState(() => _manual[index] = value);
-    _record('Присвоена величина ${_describe(value)}');
   }
 
   void _setNumbers(List<FuzzyNumber> values) {
@@ -38,29 +29,37 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _addNumber(FuzzyNumber value) {
-    final label = 'M${_nextManualId.toString().padLeft(3, '0')}';
+    final label = (_generated.length + 1).toString();
     final added = FuzzyNumber(
       label: label,
       points: value.points,
       k1: value.k1,
       k2: value.k2,
-      scale: value.scale,
     );
-    setState(() {
-      _nextManualId++;
-      _generated = [..._generated, added];
-    });
+    setState(() => _generated = [..._generated, added]);
     _record('В набор добавлена величина ${_describe(added)}');
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Величина $label добавлена в набор.')),
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(content: Text('Величина $label добавлена в набор.')),
+      );
+  }
+
+  Future<void> _configureCharts() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final settings = await showDialog<double>(
+      context: context,
+      builder: (context) => _ChartSettingsDialog(initial: _chartScale),
     );
+    if (mounted && settings != null) {
+      setState(() => _chartScale = settings);
+    }
   }
 
   void _recordClusters(FuzzyClusterResult result) {
     final groups = result.members;
-    final criterion = _criterionLabel(result.criterion);
-    _record(
-        'Кластеризация k-means. Критерий: $criterion. Групп: ${groups.length}\n'
+    _record('Кластеризация k-means по интервалам среза. '
+        'α₁ = ${result.alpha}. Групп: ${groups.length}\n'
         '${List.generate(groups.length, (i) {
       final labels = groups[i].map((index) => _generated[index].label);
       return 'Кластер ${i + 1}: ${labels.join(', ')}';
@@ -91,8 +90,13 @@ class _HomePageState extends State<HomePage> {
       length: 2,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Нечёткие величины · вариант 11'),
+          title: const Text('Нечёткие величины'),
           actions: [
+            IconButton(
+              tooltip: 'Настройки графиков',
+              onPressed: _configureCharts,
+              icon: const Icon(Icons.tune),
+            ),
             IconButton(
               tooltip: 'Сохранить журнал',
               onPressed: _saving ? null : _saveLog,
@@ -102,7 +106,7 @@ class _HomePageState extends State<HomePage> {
           bottom: TabBar(
             onTap: (index) {
               FocusManager.instance.primaryFocus?.unfocus();
-              ScaffoldMessenger.of(context).hideCurrentSnackBar();
+              ScaffoldMessenger.of(context).clearSnackBars();
               setState(() => _page = index);
             },
             tabs: const [
@@ -114,24 +118,16 @@ class _HomePageState extends State<HomePage> {
         body: IndexedStack(
           index: _page,
           children: [
-            _Workspace(
-              key: const PageStorageKey('values'),
-              first: _DistributionSection(
-                numbers: _manual,
-                onAssigned: _assign,
-                onAdded: _generated.isEmpty ? null : _addNumber,
-              ),
-              second: _OperationsSection(
-                numbers: [..._manual, ..._generated],
-                onLog: _record,
-              ),
+            _OperationsSection(
+              chartScale: _chartScale,
+              onAdded: _addNumber,
+              onLog: _record,
             ),
-            _Workspace(
-              key: const PageStorageKey('dataset'),
-              first: _GeneratorSection(
-                  numbers: _generated, onGenerated: _setNumbers),
-              second: _ClusteringSection(
-                  numbers: _generated, onClustered: _recordClusters),
+            _DatasetPage(
+              numbers: _generated,
+              onGenerated: _setNumbers,
+              onClustered: _recordClusters,
+              chartScale: _chartScale,
             ),
           ],
         ),
@@ -141,132 +137,89 @@ class _HomePageState extends State<HomePage> {
 }
 
 String _describe(FuzzyNumber value) {
-  return '${value.label}: k₁=${value.k1}, k₂=${value.k2}, масштаб=${value.scale}';
+  return '${value.label}: k₁=${value.k1}, k₂=${value.k2}';
 }
 
-class _DistributionSection extends StatefulWidget {
-  const _DistributionSection({
-    required this.numbers,
-    required this.onAssigned,
+class _OperandEditor extends StatefulWidget {
+  const _OperandEditor({
+    required this.initial,
+    required this.value,
+    required this.chartScale,
+    required this.onChanged,
     required this.onAdded,
   });
 
-  final List<FuzzyNumber> numbers;
-  final void Function(int, FuzzyNumber) onAssigned;
-  final ValueChanged<FuzzyNumber>? onAdded;
+  final FuzzyNumber initial;
+  final FuzzyNumber? value;
+  final double chartScale;
+  final ValueChanged<FuzzyNumber?> onChanged;
+  final VoidCallback? onAdded;
 
   @override
-  State<_DistributionSection> createState() => _DistributionSectionState();
+  State<_OperandEditor> createState() => _OperandEditorState();
 }
 
-class _DistributionSectionState extends State<_DistributionSection> {
-  final _k1 = TextEditingController();
-  final _k2 = TextEditingController();
-  final _scale = TextEditingController();
-  int _selected = 0;
+class _OperandEditorState extends State<_OperandEditor> {
+  late final _k1 = TextEditingController(text: widget.initial.k1.toString());
+  late final _k2 = TextEditingController(text: widget.initial.k2.toString());
   String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadParameters();
-  }
 
   @override
   void dispose() {
     _k1.dispose();
     _k2.dispose();
-    _scale.dispose();
     super.dispose();
   }
 
-  void _loadParameters() {
-    final number = widget.numbers[_selected];
-    _k1.text = number.k1.toString();
-    _k2.text = number.k2.toString();
-    _scale.text = number.scale.toString();
-  }
-
-  FuzzyNumber _readValue() {
-    final scale = double.tryParse(_scale.text.trim().replaceAll(',', '.'));
-    if (scale == null) {
-      throw const FormatException('Введите числовой масштаб.');
-    }
-    return FuzzyNumber.fromDistribution(
-      label: widget.numbers[_selected].label,
-      k1: _readInt(_k1, 'k₁'),
-      k2: _readInt(_k2, 'k₂'),
-      scale: scale,
-    );
-  }
-
-  void _submit(ValueChanged<FuzzyNumber> action) {
+  void _readValue(String _) {
+    FuzzyNumber? value;
+    String? error;
     try {
-      action(_readValue());
-      FocusManager.instance.primaryFocus?.unfocus();
-      setState(() => _error = null);
-    } catch (error) {
-      setState(() => _error = _message(error));
+      value = FuzzyNumber.fromDistribution(
+        label: widget.initial.label,
+        k1: _readInt(_k1, 'k₁'),
+        k2: _readInt(_k2, 'k₂'),
+      );
+    } catch (exception) {
+      error = _message(exception);
     }
+    setState(() => _error = error);
+    widget.onChanged(value);
   }
 
   @override
   Widget build(BuildContext context) {
-    final value = widget.numbers[_selected];
+    final label = widget.initial.label;
+    final value = widget.value;
     return _Section(
-      title: 'Z-распределение Фишера',
+      title: 'Величина $label',
       children: [
         _Panel(
           children: [
-            SegmentedButton<int>(
-              segments: const [
-                ButtonSegment(value: 0, label: Text('Величина A')),
-                ButtonSegment(value: 1, label: Text('Величина B')),
-              ],
-              selected: {_selected},
-              onSelectionChanged: (values) {
-                setState(() {
-                  _selected = values.single;
-                  _error = null;
-                });
-                _loadParameters();
-              },
-            ),
             Wrap(
               spacing: 12,
               runSpacing: 12,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                _Input(label: 'k₁', controller: _k1, width: 105),
-                _Input(label: 'k₂', controller: _k2, width: 105),
-                _Input(label: 'Масштаб', controller: _scale, decimal: true),
-              ],
-            ),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                FilledButton(
-                  onPressed: () =>
-                      _submit((value) => widget.onAssigned(_selected, value)),
-                  child: const Text('Присвоить величину'),
-                ),
+                _Input(
+                    label: 'k₁ ($label)',
+                    controller: _k1,
+                    width: 95,
+                    onChanged: _readValue),
+                _Input(
+                    label: 'k₂ ($label)',
+                    controller: _k2,
+                    width: 95,
+                    onChanged: _readValue),
                 OutlinedButton(
-                  onPressed: widget.onAdded == null
-                      ? null
-                      : () => _submit(widget.onAdded!),
-                  child: const Text('Добавить в набор'),
+                  onPressed: widget.onAdded,
+                  child: Text('Добавить $label в набор'),
                 ),
               ],
             ),
             if (_error != null) _ErrorText(_error!),
-          ],
-        ),
-        _Panel(
-          children: [
-            Text('Функция принадлежности ${value.label}'),
-            Text(_describe(value)),
-            MembershipChart(points: value.points),
-            Text('Центроид: ${value.centroid.toStringAsPrecision(6)}'),
+            if (value != null)
+              MembershipChart(number: value, scale: widget.chartScale),
           ],
         ),
       ],
@@ -275,9 +228,14 @@ class _DistributionSectionState extends State<_DistributionSection> {
 }
 
 class _OperationsSection extends StatefulWidget {
-  const _OperationsSection({required this.numbers, required this.onLog});
+  const _OperationsSection({
+    required this.chartScale,
+    required this.onAdded,
+    required this.onLog,
+  });
 
-  final List<FuzzyNumber> numbers;
+  final double chartScale;
+  final ValueChanged<FuzzyNumber> onAdded;
   final ValueChanged<String> onLog;
 
   @override
@@ -285,35 +243,37 @@ class _OperationsSection extends StatefulWidget {
 }
 
 class _OperationsSectionState extends State<_OperationsSection> {
-  int _first = 0;
-  int _second = 1;
+  static final _initialA =
+      FuzzyNumber.fromDistribution(label: 'A', k1: 6, k2: 10);
+  static final _initialB =
+      FuzzyNumber.fromDistribution(label: 'B', k1: 8, k2: 10);
+
+  FuzzyNumber? _a = _initialA;
+  FuzzyNumber? _b = _initialB;
   FuzzyOperation _operation = FuzzyOperation.add;
   FuzzyNumber? _result;
+  bool _showFullResult = false;
   String? _comparison;
   String? _error;
 
-  @override
-  void didUpdateWidget(covariant _OperationsSection oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    final oldFirst = oldWidget.numbers[_first];
-    final oldSecond = oldWidget.numbers[_second];
-    if (_first >= widget.numbers.length) _first = 0;
-    if (_second >= widget.numbers.length) _second = 1;
-    if (oldFirst != widget.numbers[_first] ||
-        oldSecond != widget.numbers[_second]) {
-      _clearResult();
-    }
-  }
-
   void _clearResult() {
     _result = null;
+    _showFullResult = false;
     _comparison = null;
     _error = null;
   }
 
+  void _add(FuzzyNumber? value) {
+    if (value == null) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    widget.onAdded(value);
+  }
+
   void _calculate() {
-    final a = widget.numbers[_first];
-    final b = widget.numbers[_second];
+    final a = _a;
+    final b = _b;
+    if (a == null || b == null) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _clearResult();
       try {
@@ -332,8 +292,10 @@ class _OperationsSectionState extends State<_OperationsSection> {
   }
 
   void _compare() {
-    final a = widget.numbers[_first];
-    final b = widget.numbers[_second];
+    final a = _a;
+    final b = _b;
+    if (a == null || b == null) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     final order = FuzzyOperations.compareByCentroid(a, b);
     final sign = switch (order) { < 0 => '<', > 0 => '>', _ => '=' };
     final comparison = '${a.label} $sign ${b.label} по центроиду. '
@@ -346,109 +308,226 @@ class _OperationsSectionState extends State<_OperationsSection> {
     widget.onLog('Сравнение. $comparison\n${_describe(a)}\n${_describe(b)}');
   }
 
-  Widget _operand(String label, int selected, ValueChanged<int> onChanged) {
-    return InputDecorator(
-      decoration:
-          InputDecoration(labelText: label, border: const OutlineInputBorder()),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<int>(
-          value: selected,
-          isExpanded: true,
-          isDense: true,
-          items: [
-            for (var i = 0; i < widget.numbers.length; i++)
-              DropdownMenuItem(
-                value: i,
-                child: Text(_describe(widget.numbers[i]),
-                    overflow: TextOverflow.ellipsis),
+  @override
+  Widget build(BuildContext context) {
+    final a = _a;
+    final b = _b;
+    final result = _result;
+    final resultRange = result?.alphaCutBounds(0.02);
+    return _Workspace(
+      key: const PageStorageKey('values'),
+      first: _OperandEditor(
+        initial: _initialA,
+        value: a,
+        chartScale: widget.chartScale,
+        onAdded: a == null ? null : () => _add(_a),
+        onChanged: (value) => setState(() {
+          _a = value;
+          _clearResult();
+        }),
+      ),
+      second: _OperandEditor(
+        initial: _initialB,
+        value: b,
+        chartScale: widget.chartScale,
+        onAdded: b == null ? null : () => _add(_b),
+        onChanged: (value) => setState(() {
+          _b = value;
+          _clearResult();
+        }),
+      ),
+      footer: _Section(
+        title: 'Операции над величинами',
+        children: [
+          _Panel(
+            children: [
+              InputDecorator(
+                decoration: const InputDecoration(
+                  labelText: 'Арифметическая операция',
+                  border: OutlineInputBorder(),
+                ),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<FuzzyOperation>(
+                    value: _operation,
+                    isExpanded: true,
+                    isDense: true,
+                    items: const [
+                      DropdownMenuItem(
+                          value: FuzzyOperation.add,
+                          child: Text('Сложение (+)')),
+                      DropdownMenuItem(
+                          value: FuzzyOperation.subtract,
+                          child: Text('Вычитание (−)')),
+                      DropdownMenuItem(
+                          value: FuzzyOperation.multiply,
+                          child: Text('Умножение (×)')),
+                      DropdownMenuItem(
+                          value: FuzzyOperation.divide,
+                          child: Text('Деление (÷)')),
+                    ],
+                    onChanged: (value) {
+                      if (value == null) return;
+                      setState(() {
+                        _operation = value;
+                        _clearResult();
+                      });
+                    },
+                  ),
+                ),
               ),
-          ],
-          onChanged: (value) {
-            if (value == null) return;
-            setState(() {
-              onChanged(value);
-              _clearResult();
-            });
-          },
-        ),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                children: [
+                  FilledButton(
+                    onPressed: a == null || b == null ? null : _calculate,
+                    child: const Text('Вычислить'),
+                  ),
+                  OutlinedButton(
+                    onPressed: a == null || b == null ? null : _compare,
+                    child: const Text('Сравнить'),
+                  ),
+                ],
+              ),
+              if (_error != null) _ErrorText(_error!),
+              if (_comparison != null) Text(_comparison!),
+            ],
+          ),
+          if (result != null)
+            _Panel(
+              children: [
+                Text('Результат: ${result.label}'),
+                MembershipChart(
+                  number: result,
+                  scale: widget.chartScale,
+                  xRange: _showFullResult ? null : resultRange,
+                ),
+                if (resultRange != null &&
+                    (resultRange.start > result.minX ||
+                        resultRange.end < result.maxX))
+                  TextButton(
+                    onPressed: () =>
+                        setState(() => _showFullResult = !_showFullResult),
+                    child: Text(_showFullResult
+                        ? 'Увеличить область μ(x) ≥ 0,02'
+                        : 'Показать весь диапазон x'),
+                  ),
+                Text('Центроид: ${result.centroid.toStringAsPrecision(6)}'),
+              ],
+            ),
+        ],
       ),
     );
   }
+}
+
+class _ChartSettingsDialog extends StatefulWidget {
+  const _ChartSettingsDialog({required this.initial});
+
+  final double initial;
+
+  @override
+  State<_ChartSettingsDialog> createState() => _ChartSettingsDialogState();
+}
+
+class _ChartSettingsDialogState extends State<_ChartSettingsDialog> {
+  late double _scale = widget.initial;
 
   @override
   Widget build(BuildContext context) {
-    final result = _result;
-    return _Section(
-      title: 'Операции над величинами',
-      children: [
-        _Panel(
-          children: [
-            _operand('Первая величина', _first, (value) => _first = value),
-            _operand('Вторая величина', _second, (value) => _second = value),
-            InputDecorator(
-              decoration: const InputDecoration(
-                labelText: 'Арифметическая операция',
-                border: OutlineInputBorder(),
-              ),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<FuzzyOperation>(
-                  value: _operation,
-                  isExpanded: true,
-                  isDense: true,
-                  items: const [
-                    DropdownMenuItem(
-                        value: FuzzyOperation.add, child: Text('Сложение (+)')),
-                    DropdownMenuItem(
-                        value: FuzzyOperation.subtract,
-                        child: Text('Вычитание (−)')),
-                    DropdownMenuItem(
-                        value: FuzzyOperation.multiply,
-                        child: Text('Умножение (×)')),
-                    DropdownMenuItem(
-                        value: FuzzyOperation.divide,
-                        child: Text('Деление (÷)')),
-                  ],
-                  onChanged: (value) {
-                    if (value == null) return;
-                    setState(() {
-                      _operation = value;
-                      _clearResult();
-                    });
-                  },
-                ),
-              ),
-            ),
-            Wrap(
-              spacing: 10,
-              runSpacing: 8,
-              children: [
-                FilledButton(
-                    onPressed: _calculate, child: const Text('Вычислить')),
-                OutlinedButton(
-                    onPressed: _compare, child: const Text('Сравнить')),
-              ],
-            ),
-            if (_error != null) _ErrorText(_error!),
-            if (_comparison != null) Text(_comparison!),
-          ],
-        ),
-        if (result != null)
-          _Panel(
-            children: [
-              Text('Результат: ${result.label}'),
-              MembershipChart(points: result.points),
-              Text('Центроид: ${result.centroid.toStringAsPrecision(6)}'),
-            ],
+    return AlertDialog(
+      scrollable: true,
+      title: const Text('Настройки графиков'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Высота графиков · ${(_scale * 100).round()}%'),
+          Slider(
+            value: _scale,
+            min: 0.75,
+            max: 2,
+            divisions: 5,
+            label: '${(_scale * 100).round()}%',
+            onChanged: (value) => setState(() => _scale = value),
           ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Отмена'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_scale),
+          child: const Text('Применить'),
+        ),
       ],
     );
   }
 }
 
-class _GeneratorSection extends StatefulWidget {
-  const _GeneratorSection({required this.numbers, required this.onGenerated});
+class _DatasetPage extends StatefulWidget {
+  const _DatasetPage({
+    required this.numbers,
+    required this.onGenerated,
+    required this.onClustered,
+    required this.chartScale,
+  });
 
   final List<FuzzyNumber> numbers;
+  final ValueChanged<List<FuzzyNumber>> onGenerated;
+  final ValueChanged<FuzzyClusterResult> onClustered;
+  final double chartScale;
+
+  @override
+  State<_DatasetPage> createState() => _DatasetPageState();
+}
+
+class _DatasetPageState extends State<_DatasetPage> {
+  final _alpha1 = TextEditingController(text: '0,5');
+  FuzzyClusterResult? _clusters;
+
+  @override
+  void dispose() {
+    _alpha1.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant _DatasetPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.numbers != widget.numbers) _clusters = null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _Workspace(
+      key: const PageStorageKey('dataset'),
+      first: _GeneratorSection(onGenerated: widget.onGenerated),
+      second: _ClusteringSection(
+        numbers: widget.numbers,
+        alpha: _alpha1,
+        onChanged: (result) {
+          setState(() => _clusters = result);
+          if (result != null) widget.onClustered(result);
+        },
+      ),
+      footer: widget.numbers.isEmpty
+          ? null
+          : _DatasetChart(
+              numbers: widget.numbers,
+              clusters: _clusters,
+              alpha1: _readAlpha(_alpha1),
+              chartScale: widget.chartScale,
+            ),
+    );
+  }
+}
+
+class _GeneratorSection extends StatefulWidget {
+  const _GeneratorSection({required this.onGenerated});
+
   final ValueChanged<List<FuzzyNumber>> onGenerated;
 
   @override
@@ -458,14 +537,18 @@ class _GeneratorSection extends StatefulWidget {
 class _GeneratorSectionState extends State<_GeneratorSection> {
   final _count = TextEditingController(text: '150');
   final _k1 = TextEditingController(text: '6');
+  final _maxK1 = TextEditingController(text: '12');
   final _k2 = TextEditingController(text: '10');
+  final _maxK2 = TextEditingController(text: '16');
   String? _error;
 
   @override
   void dispose() {
     _count.dispose();
     _k1.dispose();
+    _maxK1.dispose();
     _k2.dispose();
+    _maxK2.dispose();
     super.dispose();
   }
 
@@ -473,9 +556,12 @@ class _GeneratorSectionState extends State<_GeneratorSection> {
     try {
       final values = FuzzyGenerator.generate(
         count: _readInt(_count, 'Количество'),
-        k1: _readInt(_k1, 'k₁'),
-        k2: _readInt(_k2, 'k₂'),
+        k1: _readInt(_k1, 'k₁ от'),
+        maxK1: _readInt(_maxK1, 'k₁ до'),
+        k2: _readInt(_k2, 'k₂ от'),
+        maxK2: _readInt(_maxK2, 'k₂ до'),
       );
+      FocusManager.instance.primaryFocus?.unfocus();
       widget.onGenerated(values);
       setState(() => _error = null);
     } catch (error) {
@@ -490,16 +576,25 @@ class _GeneratorSectionState extends State<_GeneratorSection> {
       children: [
         _Panel(
           children: [
+            _Input(
+              label: 'Количество (100–300)',
+              controller: _count,
+              width: 185,
+            ),
             Wrap(
               spacing: 12,
               runSpacing: 12,
               children: [
-                _Input(
-                    label: 'Количество (100–300)',
-                    controller: _count,
-                    width: 185),
-                _Input(label: 'k₁', controller: _k1, width: 105),
-                _Input(label: 'k₂', controller: _k2, width: 105),
+                _Input(label: 'k₁ от', controller: _k1, width: 100),
+                _Input(label: 'k₁ до', controller: _maxK1, width: 100),
+              ],
+            ),
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                _Input(label: 'k₂ от', controller: _k2, width: 100),
+                _Input(label: 'k₂ до', controller: _maxK2, width: 100),
               ],
             ),
             FilledButton(
@@ -507,286 +602,158 @@ class _GeneratorSectionState extends State<_GeneratorSection> {
             if (_error != null) _ErrorText(_error!),
           ],
         ),
-        if (widget.numbers.isNotEmpty)
-          _Panel(children: [_NumberSet(numbers: widget.numbers)]),
       ],
     );
   }
 }
 
-class _NumberSet extends StatefulWidget {
-  const _NumberSet({required this.numbers});
+enum _DatasetView { original, firstCut, secondFilter }
+
+typedef _CutMetrics = ({
+  double left,
+  double right,
+  double width,
+  double midpoint,
+  double product,
+});
+
+class _DatasetChart extends StatefulWidget {
+  const _DatasetChart({
+    required this.numbers,
+    required this.clusters,
+    required this.alpha1,
+    required this.chartScale,
+  });
 
   final List<FuzzyNumber> numbers;
+  final FuzzyClusterResult? clusters;
+  final double? alpha1;
+  final double chartScale;
 
   @override
-  State<_NumberSet> createState() => _NumberSetState();
+  State<_DatasetChart> createState() => _DatasetChartState();
 }
 
-class _NumberSetState extends State<_NumberSet> {
-  final _alpha = TextEditingController(text: '0,5');
-  final _percent = TextEditingController(text: '50');
-  ({double alpha, double percent})? _filter;
-  String? _error;
+class _DatasetChartState extends State<_DatasetChart> {
+  final _alpha2 = TextEditingController(text: '0,75');
+  _DatasetView _view = _DatasetView.original;
+  int _shownCluster = -1;
+
+  @override
+  void didUpdateWidget(covariant _DatasetChart oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.clusters != widget.clusters) _shownCluster = -1;
+  }
 
   @override
   void dispose() {
-    _alpha.dispose();
-    _percent.dispose();
+    _alpha2.dispose();
     super.dispose();
   }
 
-  void _applyFilter() {
-    final alpha = double.tryParse(_alpha.text.trim().replaceAll(',', '.'));
-    final percent = double.tryParse(_percent.text.trim().replaceAll(',', '.'));
-    if (alpha == null || !alpha.isFinite || alpha <= 0 || alpha > 1) {
-      setState(() => _error = 'Укажите уровень 0 < α ≤ 1.');
-      return;
+  Map<FuzzyNumber, _CutMetrics> _measureCuts(double alpha) {
+    final metrics = <FuzzyNumber, _CutMetrics>{};
+    for (final number in widget.numbers) {
+      final bounds = number.alphaCutBounds(alpha);
+      if (bounds == null) continue;
+      final left = bounds.start;
+      final right = bounds.end;
+      final width = right - left;
+      final midpoint = (left + right) / 2;
+      metrics[number] = (
+        left: left,
+        right: right,
+        width: width,
+        midpoint: midpoint,
+        product: width * midpoint,
+      );
     }
-    if (percent == null || !percent.isFinite || percent < 0 || percent > 100) {
-      setState(() => _error = 'Укажите процент от 0 до 100.');
-      return;
-    }
-    FocusManager.instance.primaryFocus?.unfocus();
-    setState(() {
-      _filter = (alpha: alpha, percent: percent);
-      _error = null;
-    });
+    return metrics;
+  }
+
+  List<DataCell> _metricCells(_CutMetrics? metrics, double? ratio) {
+    return [
+      for (final value in [
+        metrics?.left,
+        metrics?.right,
+        metrics?.width,
+        metrics?.midpoint,
+        metrics?.product,
+        ratio,
+      ])
+        DataCell(Text(value?.toStringAsPrecision(6) ?? '—')),
+    ];
   }
 
   @override
   Widget build(BuildContext context) {
     final numbers = widget.numbers;
-    final filter = _filter;
-    final widths = filter == null
-        ? null
-        : numbers.map((number) => number.alphaCutWidth(filter.alpha)).toList();
-    final maxWidth =
-        widths?.fold(0.0, (max, width) => width > max ? width : max) ?? 0.0;
-    final threshold = maxWidth * ((filter?.percent ?? 0) / 100);
-    final visible = [
-      for (var i = 0; i < numbers.length; i++)
-        if (widths == null || widths[i] > threshold) i,
-    ];
+    final groups = widget.clusters?.members;
+    final selecting = _view != _DatasetView.original;
+    final alpha1 = widget.alpha1;
+    final alpha2 = _readAlpha(_alpha2);
+    final metrics = selecting && alpha1 != null ? _measureCuts(alpha1) : null;
+    final pMax = metrics?.values.fold<double>(
+            0, (max, cut) => cut.product > max ? cut.product : max) ??
+        0;
+    final ratios = <FuzzyNumber, double>{
+      if (metrics != null)
+        for (final entry in metrics.entries)
+          entry.key: pMax == 0 ? 0.0 : entry.value.product / pMax,
+    };
+    final passed = metrics != null && alpha2 != null
+        ? {
+            for (final entry in ratios.entries)
+              if (entry.value > alpha2) entry.key
+          }
+        : null;
+    final cutoff = selecting ? alpha1 : null;
+    final curves = groups == null
+        ? [for (final number in numbers) MembershipCurve(number)]
+        : [
+            for (var i = 0; i < groups.length; i++)
+              if (_shownCluster == -1 || _shownCluster == i)
+                for (final index in groups[i])
+                  MembershipCurve(numbers[index], color: _clusterColor(i)),
+          ];
+    final visibleCurves = _view == _DatasetView.secondFilter && passed != null
+        ? curves.where((curve) => passed.contains(curve.number)).toList()
+        : curves;
 
-    return ExpansionTile(
-      key: const PageStorageKey<String>('number-set-expanded'),
-      title: Text('Величин в наборе: ${numbers.length}'),
-      tilePadding: EdgeInsets.zero,
-      expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text('Фильтр по ширине α-среза',
-            style: Theme.of(context).textTheme.titleSmall),
-        const SizedBox(height: 12),
-        Wrap(
-          spacing: 12,
-          runSpacing: 12,
-          children: [
-            _Input(
-                key: const PageStorageKey<String>('number-set-alpha'),
-                label: 'Уровень α',
-                controller: _alpha,
-                width: 110,
-                decimal: true),
-            _Input(
-                key: const PageStorageKey<String>('number-set-percent'),
-                label: '% от максимума',
-                controller: _percent,
-                width: 145,
-                decimal: true),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          children: [
-            FilledButton.tonal(
-                onPressed: _applyFilter, child: const Text('Применить фильтр')),
-            if (filter != null)
-              TextButton(
-                onPressed: () => setState(() {
-                  _filter = null;
-                  _error = null;
-                }),
-                child: const Text('Сбросить фильтр'),
-              ),
-          ],
-        ),
-        if (_error != null) _ErrorText(_error!),
-        if (filter != null) ...[
-          const SizedBox(height: 8),
-          Text('Найдено: ${visible.length} из ${numbers.length}'),
-          Text(
-              'α = ${filter.alpha} · максимум: ${maxWidth.toStringAsPrecision(6)}'
-              ' · порог (${filter.percent}%): ${threshold.toStringAsPrecision(6)}'),
-        ],
-        if (visible.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 12),
-            child: Text('Нет величин с шириной α-среза выше порога.'),
-          )
-        else
-          SingleChildScrollView(
-            key: const PageStorageKey<String>('number-table-scroll'),
-            scrollDirection: Axis.horizontal,
-            child: DataTable(
-              columnSpacing: 20,
-              columns: [
-                ...const [
-                  DataColumn(label: Text('Величина')),
-                  DataColumn(label: Text('k₁'), numeric: true),
-                  DataColumn(label: Text('k₂'), numeric: true),
-                  DataColumn(label: Text('Масштаб'), numeric: true),
-                  DataColumn(label: Text('Центроид'), numeric: true),
-                ],
-                if (widths != null)
-                  const DataColumn(
-                      label: Text('Ширина α-среза'), numeric: true),
-              ],
-              rows: [
-                for (final i in visible)
-                  DataRow(cells: [
-                    DataCell(Text(numbers[i].label)),
-                    DataCell(Text('${numbers[i].k1}')),
-                    DataCell(Text('${numbers[i].k2}')),
-                    DataCell(Text(numbers[i].scale!.toStringAsPrecision(6))),
-                    DataCell(Text(numbers[i].centroid.toStringAsPrecision(6))),
-                    if (widths != null)
-                      DataCell(Text(widths[i].toStringAsPrecision(6))),
-                  ]),
-              ],
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-String _criterionLabel(FuzzyClusterCriterion criterion) {
-  return switch (criterion) {
-    FuzzyClusterCriterion.profile => 'По профилю принадлежности',
-    FuzzyClusterCriterion.centroid => 'По центроиду',
-  };
-}
-
-class _ClusteringSection extends StatefulWidget {
-  const _ClusteringSection({required this.numbers, required this.onClustered});
-
-  final List<FuzzyNumber> numbers;
-  final ValueChanged<FuzzyClusterResult> onClustered;
-
-  @override
-  State<_ClusteringSection> createState() => _ClusteringSectionState();
-}
-
-class _ClusteringSectionState extends State<_ClusteringSection> {
-  final _count = TextEditingController(text: '3');
-  FuzzyClusterCriterion _criterion = FuzzyClusterCriterion.profile;
-  FuzzyClusterResult? _result;
-  int _shownCluster = -1;
-  String? _error;
-
-  @override
-  void dispose() {
-    _count.dispose();
-    super.dispose();
-  }
-
-  @override
-  void didUpdateWidget(covariant _ClusteringSection oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.numbers != widget.numbers) {
-      _result = null;
-      _error = null;
-    }
-  }
-
-  void _cluster() {
-    try {
-      final result = FuzzyClusterer.cluster(
-        widget.numbers,
-        criterion: _criterion,
-        clusterCount: _readInt(_count, 'Количество кластеров'),
-      );
-      setState(() {
-        _result = result;
-        _shownCluster = -1;
-        _error = null;
-      });
-      FocusManager.instance.primaryFocus?.unfocus();
-      widget.onClustered(result);
-    } catch (error) {
-      setState(() {
-        _result = null;
-        _error = _message(error);
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final result = _result;
-    final groups = result?.members;
     return _Section(
-      title: 'Кластерный анализ',
+      title: 'График функций принадлежности',
       children: [
         _Panel(
           children: [
-            InputDecorator(
-              decoration: const InputDecoration(
-                labelText: 'Критерий',
-                border: OutlineInputBorder(),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final (view, label) in const [
+                  (_DatasetView.original, 'Исходные кривые'),
+                  (_DatasetView.firstCut, 'Этап 1 (α₁)'),
+                  (_DatasetView.secondFilter, 'Этап 2 (α₂)'),
+                ])
+                  ChoiceChip(
+                    label: Text(label),
+                    selected: _view == view,
+                    onSelected: (_) => setState(() => _view = view),
+                  ),
+              ],
+            ),
+            if (selecting)
+              _Input(
+                key: const PageStorageKey('dataset-alpha-2'),
+                label: 'Порог α₂',
+                controller: _alpha2,
+                width: 110,
+                decimal: true,
+                onChanged: (_) => setState(() {}),
               ),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<FuzzyClusterCriterion>(
-                  value: _criterion,
-                  isExpanded: true,
-                  isDense: true,
-                  items: [
-                    for (final criterion in FuzzyClusterCriterion.values)
-                      DropdownMenuItem(
-                        value: criterion,
-                        child: Text(_criterionLabel(criterion)),
-                      ),
-                  ],
-                  onChanged: (criterion) {
-                    if (criterion == null || criterion == _criterion) return;
-                    setState(() {
-                      _criterion = criterion;
-                      _result = null;
-                      _error = null;
-                    });
-                  },
-                ),
-              ),
-            ),
-            _Input(
-              label: 'Количество кластеров',
-              controller: _count,
-              width: 200,
-              onChanged: (_) {
-                if (_result == null && _error == null) return;
-                setState(() {
-                  _result = null;
-                  _error = null;
-                });
-              },
-            ),
-            FilledButton(
-              onPressed: widget.numbers.isEmpty ? null : _cluster,
-              child: const Text('Выполнить кластеризацию'),
-            ),
-            if (widget.numbers.isEmpty)
-              const Text('Сначала сгенерируйте набор величин.'),
-            if (_error != null) _ErrorText(_error!),
-          ],
-        ),
-        if (groups != null)
-          _Panel(
-            children: [
+            if (selecting && alpha2 == null)
+              const _ErrorText('Введите α₂ от 0 до 1.'),
+            if (groups != null) ...[
               Text('Кластеров: ${groups.length}'),
-              Text('График функций принадлежности',
-                  style: Theme.of(context).textTheme.titleSmall),
               InputDecorator(
                 decoration: const InputDecoration(
                   labelText: 'Кривые на графике',
@@ -819,24 +786,22 @@ class _ClusteringSectionState extends State<_ClusteringSection> {
                   ),
                 ),
               ),
-              MembershipChart.clustered(
-                key: const ValueKey('cluster-membership-chart'),
-                curves: [
-                  for (var i = 0; i < groups.length; i++)
-                    if (_shownCluster == -1 || _shownCluster == i)
-                      for (final index in groups[i])
-                        MembershipCurve(widget.numbers[index].points,
-                            color: _clusterColor(i)),
-                ],
-              ),
-              Text(result!.criterion == FuzzyClusterCriterion.profile
-                  ? 'На диаграмме профили показаны по их центроидам.'
-                  : 'Каждая точка соответствует одной величине.'),
-              _ClusterChart(
-                centroids:
-                    widget.numbers.map((value) => value.centroid).toList(),
-                groups: groups,
-              ),
+            ],
+            if (cutoff != null) Text('Срез · μ(x) ≥ $cutoff'),
+            if (passed != null)
+              Text('pmax = ${pMax.toStringAsPrecision(6)} · '
+                  'p/pmax > $alpha2 · прошло ${passed.length} из ${numbers.length}'),
+            if (selecting && cutoff == null)
+              const Text('Исходные кривые до ввода уровня среза'),
+            if (visibleCurves.isEmpty)
+              const Text('Нет кривых, прошедших отбор, для текущего показа.'),
+            MembershipChart.clustered(
+              key: const ValueKey('dataset-membership-chart'),
+              scale: widget.chartScale,
+              curves: visibleCurves,
+              minimumMembership: cutoff,
+            ),
+            if (groups != null)
               ExpansionTile(
                 key: const PageStorageKey('cluster-members'),
                 title: const Text('Состав кластеров'),
@@ -847,12 +812,160 @@ class _ClusteringSectionState extends State<_ClusteringSection> {
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 6),
                       child: Text('Кластер ${i + 1} (${groups[i].length}): '
-                          '${groups[i].map((index) => widget.numbers[index].label).join(', ')}'),
+                          '${groups[i].map((index) => numbers[index].label).join(', ')}'),
                     ),
                 ],
               ),
-            ],
-          ),
+          ],
+        ),
+        _Panel(
+          children: [
+            ExpansionTile(
+              key: const PageStorageKey<String>('number-set-expanded'),
+              title: Text('Величин в наборе: ${numbers.length}'),
+              tilePadding: EdgeInsets.zero,
+              expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SingleChildScrollView(
+                  key: const PageStorageKey<String>('number-table-scroll'),
+                  scrollDirection: Axis.horizontal,
+                  child: DataTable(
+                    columnSpacing: 20,
+                    columns: [
+                      ...const [
+                        DataColumn(label: Text('Величина')),
+                        DataColumn(label: Text('k₁'), numeric: true),
+                        DataColumn(label: Text('k₂'), numeric: true),
+                        DataColumn(label: Text('Центроид'), numeric: true),
+                      ],
+                      if (metrics != null) ...const [
+                        DataColumn(label: Text('A'), numeric: true),
+                        DataColumn(label: Text('B'), numeric: true),
+                        DataColumn(label: Text('l'), numeric: true),
+                        DataColumn(label: Text('m'), numeric: true),
+                        DataColumn(label: Text('p'), numeric: true),
+                        DataColumn(label: Text('p/pmax'), numeric: true),
+                      ],
+                      if (passed != null)
+                        const DataColumn(label: Text('Прошла отбор')),
+                    ],
+                    rows: [
+                      for (final number in numbers)
+                        DataRow(cells: [
+                          DataCell(Text(number.label)),
+                          DataCell(Text('${number.k1}')),
+                          DataCell(Text('${number.k2}')),
+                          DataCell(
+                              Text(number.centroid.toStringAsPrecision(6))),
+                          if (metrics != null)
+                            ..._metricCells(metrics[number], ratios[number]),
+                          if (passed != null)
+                            DataCell(
+                                Text(passed.contains(number) ? 'Да' : 'Нет')),
+                        ]),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _ClusteringSection extends StatefulWidget {
+  const _ClusteringSection({
+    required this.numbers,
+    required this.alpha,
+    required this.onChanged,
+  });
+
+  final List<FuzzyNumber> numbers;
+  final TextEditingController alpha;
+  final ValueChanged<FuzzyClusterResult?> onChanged;
+
+  @override
+  State<_ClusteringSection> createState() => _ClusteringSectionState();
+}
+
+class _ClusteringSectionState extends State<_ClusteringSection> {
+  final _count = TextEditingController(text: '3');
+  String? _error;
+
+  @override
+  void dispose() {
+    _count.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ClusteringSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.numbers != widget.numbers) {
+      _error = null;
+    }
+  }
+
+  void _cluster() {
+    final alpha = _readAlpha(widget.alpha);
+    if (alpha == null) return;
+    try {
+      final result = FuzzyClusterer.cluster(
+        widget.numbers,
+        alpha: alpha,
+        clusterCount: _readInt(_count, 'Количество кластеров'),
+      );
+      setState(() => _error = null);
+      FocusManager.instance.primaryFocus?.unfocus();
+      widget.onChanged(result);
+    } catch (error) {
+      setState(() => _error = _message(error));
+      widget.onChanged(null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final alpha = _readAlpha(widget.alpha);
+    return _Section(
+      title: 'Кластерный анализ',
+      children: [
+        _Panel(
+          children: [
+            const Text('Евклидово расстояние между границами интервалов среза'),
+            _Input(
+              key: const PageStorageKey('dataset-alpha-1'),
+              label: 'Уровень α₁',
+              controller: widget.alpha,
+              width: 110,
+              decimal: true,
+              onChanged: (_) {
+                if (_error != null) setState(() => _error = null);
+                widget.onChanged(null);
+              },
+            ),
+            if (alpha == null) const _ErrorText('Введите α₁ от 0 до 1.'),
+            _Input(
+              label: 'Количество кластеров',
+              controller: _count,
+              width: 200,
+              onChanged: (_) {
+                if (_error != null) setState(() => _error = null);
+                widget.onChanged(null);
+              },
+            ),
+            FilledButton(
+              onPressed:
+                  widget.numbers.isEmpty || alpha == null ? null : _cluster,
+              child: const Text('Выполнить кластеризацию'),
+            ),
+            if (widget.numbers.isEmpty)
+              const Text('Сгенерируйте набор или добавьте величины A и B.'),
+            if (_error != null) _ErrorText(_error!),
+          ],
+        ),
       ],
     );
   }
@@ -863,94 +976,17 @@ Color _clusterColor(int index) {
       .toColor();
 }
 
-class _ClusterChart extends StatelessWidget {
-  const _ClusterChart({required this.centroids, required this.groups});
-
-  final List<double> centroids;
-  final List<List<int>> groups;
-
-  @override
-  Widget build(BuildContext context) {
-    final sorted = [...centroids]..sort();
-    final minimum = sorted.first;
-    final maximum = sorted.last;
-    final extent = maximum - minimum;
-    final theme = Theme.of(context);
-    final labelStyle = theme.textTheme.labelSmall;
-    return Semantics(
-      key: const ValueKey('cluster-chart'),
-      container: true,
-      excludeSemantics: true,
-      image: true,
-      label: 'Диаграмма кластеров по центроидам',
-      child: Column(
-        children: [
-          for (var i = 0; i < groups.length; i++)
-            Row(
-              children: [
-                SizedBox(width: 28, child: Text('${i + 1}', style: labelStyle)),
-                Expanded(
-                  child: SizedBox(
-                    height: 28,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        Center(
-                          child: Divider(
-                            height: 1,
-                            color: theme.colorScheme.outlineVariant,
-                          ),
-                        ),
-                        for (var j = 0; j < groups[i].length; j++)
-                          Align(
-                            alignment: Alignment(
-                              extent == 0
-                                  ? 0.0
-                                  : 2.0 *
-                                          ((centroids[groups[i][j]] - minimum) /
-                                              extent) -
-                                      1.0,
-                              ((j % 5) - 2) * 0.24,
-                            ),
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: _clusterColor(i),
-                              ),
-                              child: const SizedBox.square(dimension: 6),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          Padding(
-            padding: const EdgeInsets.only(left: 28, top: 4),
-            child: extent == 0
-                ? Text(minimum.toStringAsPrecision(4), style: labelStyle)
-                : Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(minimum.toStringAsPrecision(4), style: labelStyle),
-                      Text(maximum.toStringAsPrecision(4), style: labelStyle),
-                    ],
-                  ),
-          ),
-          Text('Центроид', style: labelStyle),
-        ],
-      ),
-    );
-  }
-}
-
 int _readInt(TextEditingController controller, String label) {
   final value = int.tryParse(controller.text.trim());
   if (value == null) {
     throw FormatException('Введите целое число в поле «$label».');
   }
   return value;
+}
+
+double? _readAlpha(TextEditingController controller) {
+  final value = double.tryParse(controller.text.trim().replaceAll(',', '.'));
+  return value != null && value >= 0 && value <= 1 ? value : null;
 }
 
 String _message(Object error) {
@@ -963,10 +999,16 @@ String _message(Object error) {
 }
 
 class _Workspace extends StatelessWidget {
-  const _Workspace({super.key, required this.first, required this.second});
+  const _Workspace({
+    super.key,
+    required this.first,
+    required this.second,
+    this.footer,
+  });
 
   final Widget first;
   final Widget second;
+  final Widget? footer;
 
   @override
   Widget build(BuildContext context) {
@@ -979,20 +1021,27 @@ class _Workspace extends StatelessWidget {
             const gap = 16.0;
             final available = constraints.maxWidth - padding * 2;
             final width = available >= 760 ? (available - gap) / 2 : available;
-            return ListView(
+            return SingleChildScrollView(
               key: PageStorageKey(key),
               primary: false,
               padding: const EdgeInsets.all(padding),
-              children: [
-                Wrap(
-                  spacing: gap,
-                  runSpacing: gap,
-                  children: [
-                    SizedBox(width: width, child: first),
-                    SizedBox(width: width, child: second),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    spacing: gap,
+                    runSpacing: gap,
+                    children: [
+                      SizedBox(width: width, child: first),
+                      SizedBox(width: width, child: second),
+                    ],
+                  ),
+                  if (footer != null) ...[
+                    const SizedBox(height: gap),
+                    footer!,
                   ],
-                ),
-              ],
+                ],
+              ),
             );
           },
         ),

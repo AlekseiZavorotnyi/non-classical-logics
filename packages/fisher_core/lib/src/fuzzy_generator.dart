@@ -10,6 +10,8 @@ class FuzzyGenerator {
     required int count,
     required int k1,
     required int k2,
+    int? maxK1,
+    int? maxK2,
     int? seed,
   }) {
     if (count < 100 || count > 300) {
@@ -17,42 +19,28 @@ class FuzzyGenerator {
           'Количество нечётких величин должно быть от 100 до 300.');
     }
     FisherDistribution.validateParameters(k1, k2);
+    final lastK1 = maxK1 ?? k1;
+    final lastK2 = maxK2 ?? k2;
+    if (lastK1 < k1 || lastK2 < k2) {
+      throw ArgumentError('Верхняя граница k₁ или k₂ меньше нижней.');
+    }
 
     final random = Random(seed);
     final result = <FuzzyNumber>[];
     for (var i = 0; i < count; i++) {
-      final sampledScale = _sampleRatioOfSquares(k1, k2, random);
       result.add(FuzzyNumber.fromDistribution(
-        label: 'A${(i + 1).toString().padLeft(3, '0')}',
-        k1: k1,
-        k2: k2,
-        scale: sampledScale,
+        label: (i + 1).toString(),
+        k1: _sampleDegree(k1, lastK1, random),
+        k2: _sampleDegree(k2, lastK2, random),
         sampleCount: 81,
       ));
     }
     return result;
   }
 
-  static double _sampleRatioOfSquares(int k1, int k2, Random random) {
-    var numerator = 0.0;
-    var denominator = 0.0;
-    for (var i = 0; i < k1; i++) {
-      final z = _standardNormal(random);
-      numerator += z * z;
-    }
-    for (var i = 0; i < k2; i++) {
-      final z = _standardNormal(random);
-      denominator += z * z;
-    }
-    if (numerator == 0 || denominator == 0) {
-      return _sampleRatioOfSquares(k1, k2, random);
-    }
-    return numerator / denominator;
-  }
-
-  static double _standardNormal(Random random) {
-    final u1 = 1.0 - random.nextDouble();
-    final u2 = random.nextDouble();
-    return sqrt(-2.0 * log(u1)) * cos(2.0 * pi * u2);
+  static int _sampleDegree(int first, int last, Random random) {
+    final count = last - first + 1;
+    if (count <= 0x100000000) return first + random.nextInt(count);
+    return first + (random.nextDouble() * count).floor();
   }
 }

@@ -2,17 +2,15 @@ import 'dart:math';
 
 import 'fuzzy_number.dart';
 
-enum FuzzyClusterCriterion { profile, centroid }
-
 class FuzzyClusterResult {
   const FuzzyClusterResult(
       {required this.assignments,
       required this.clusterCount,
-      this.criterion = FuzzyClusterCriterion.profile});
+      required this.alpha});
 
   final List<int> assignments;
   final int clusterCount;
-  final FuzzyClusterCriterion criterion;
+  final double alpha;
 
   List<List<int>> get members {
     final groups = List<List<int>>.generate(clusterCount, (_) => <int>[]);
@@ -31,7 +29,7 @@ class FuzzyClusterer {
   static FuzzyClusterResult cluster(
     List<FuzzyNumber> values, {
     required int clusterCount,
-    FuzzyClusterCriterion criterion = FuzzyClusterCriterion.profile,
+    required double alpha,
     int maxIterations = 100,
     int? seed,
   }) {
@@ -44,46 +42,34 @@ class FuzzyClusterer {
           'Количество кластеров должно быть от 2 до числа элементов.');
     }
 
-    final raw = switch (criterion) {
-      FuzzyClusterCriterion.profile =>
-        values.map((item) => item.clusteringFeatures()).toList(),
-      FuzzyClusterCriterion.centroid => _centroidFeatures(values),
-    };
-    final featureCount = raw.first.length;
-    final means = List<double>.filled(featureCount, 0.0);
-    final deviations = List<double>.filled(featureCount, 0.0);
-
-    for (final vector in raw) {
-      for (var j = 0; j < featureCount; j++) {
-        means[j] += vector[j] / raw.length;
+    final intervals = <List<double>>[];
+    var scale = 0.0;
+    for (final value in values) {
+      final bounds = value.alphaCutBounds(alpha);
+      if (bounds == null) {
+        throw ArgumentError(
+            'У величины ${value.label} пустой срез при α = $alpha.');
+      }
+      intervals.add([bounds.start, bounds.end]);
+      scale = max(scale, max(bounds.start.abs(), bounds.end.abs()));
+    }
+    // Scale both coordinates equally to keep the same Euclidean metric.
+    if (scale > 0) {
+      for (final interval in intervals) {
+        interval[0] /= scale;
+        interval[1] /= scale;
       }
     }
-    for (final vector in raw) {
-      for (var j = 0; j < featureCount; j++) {
-        final delta = vector[j] - means[j];
-        deviations[j] += delta * delta / raw.length;
-      }
-    }
-    for (var j = 0; j < featureCount; j++) {
-      deviations[j] = sqrt(deviations[j]);
-      if (deviations[j] < 1e-12) deviations[j] = 1.0;
-    }
-
-    final normalized = raw
-        .map((vector) => List<double>.generate(
-              featureCount,
-              (j) => (vector[j] - means[j]) / deviations[j],
-            ))
-        .toList();
+    const featureCount = 2;
 
     final random = Random(seed);
-    final centers = _initializePlusPlus(normalized, clusterCount, random);
+    final centers = _initializePlusPlus(intervals, clusterCount, random);
     final assignments = List<int>.filled(values.length, -1);
 
     for (var iteration = 0; iteration < maxIterations; iteration++) {
       var changed = false;
-      for (var i = 0; i < normalized.length; i++) {
-        final nearest = _nearestCenter(normalized[i], centers, assignments[i]);
+      for (var i = 0; i < intervals.length; i++) {
+        final nearest = _nearestCenter(intervals[i], centers, assignments[i]);
         if (assignments[i] != nearest) {
           assignments[i] = nearest;
           changed = true;
@@ -95,11 +81,11 @@ class FuzzyClusterer {
         (_) => List<double>.filled(featureCount, 0.0),
       );
       final counts = List<int>.filled(clusterCount, 0);
-      for (var i = 0; i < normalized.length; i++) {
+      for (var i = 0; i < intervals.length; i++) {
         final cluster = assignments[i];
         counts[cluster]++;
         for (var j = 0; j < featureCount; j++) {
-          sums[cluster][j] += normalized[i][j];
+          sums[cluster][j] += intervals[i][j];
         }
       }
 
@@ -107,10 +93,10 @@ class FuzzyClusterer {
         if (counts[c] != 0) continue;
         var farthest = -1;
         var greatestDistance = -1.0;
-        for (var i = 0; i < normalized.length; i++) {
+        for (var i = 0; i < intervals.length; i++) {
           final source = assignments[i];
           if (counts[source] <= 1) continue;
-          final distance = _squaredDistance(normalized[i], centers[source]);
+          final distance = _squaredDistance(intervals[i], centers[source]);
           if (distance > greatestDistance) {
             farthest = i;
             greatestDistance = distance;
@@ -121,7 +107,7 @@ class FuzzyClusterer {
         counts[source]--;
         counts[c]++;
         for (var j = 0; j < featureCount; j++) {
-          final value = normalized[farthest][j];
+          final value = intervals[farthest][j];
           sums[source][j] -= value;
           sums[c][j] = value;
         }
@@ -137,16 +123,7 @@ class FuzzyClusterer {
     return FuzzyClusterResult(
         assignments: List<int>.unmodifiable(assignments),
         clusterCount: clusterCount,
-        criterion: criterion);
-  }
-
-  static List<List<double>> _centroidFeatures(List<FuzzyNumber> values) {
-    final centroids = values.map((value) => value.centroid).toList();
-    final scale =
-        centroids.fold(0.0, (largest, value) => max(largest, value.abs()));
-    return [
-      for (final value in centroids) [scale == 0 ? 0.0 : value / scale]
-    ];
+        alpha: alpha);
   }
 
   static List<List<double>> _initializePlusPlus(
@@ -167,20 +144,12 @@ class FuzzyClusterer {
       }).toList();
       final total = distances.fold<double>(0.0, (sum, item) => sum + item);
       var selected = -1;
-      if (total <= 1e-12) {
-        for (var i = 0; i < vectors.length; i++) {
-          if (!centers
-              .any((center) => _squaredDistance(center, vectors[i]) < 1e-12)) {
-            selected = i;
-            break;
-          }
-        }
-      } else {
+      if (total > 0) {
         final target = random.nextDouble() * total;
         var cumulative = 0.0;
         for (var i = 0; i < distances.length; i++) {
           cumulative += distances[i];
-          if (cumulative >= target) {
+          if (cumulative > target) {
             selected = i;
             break;
           }

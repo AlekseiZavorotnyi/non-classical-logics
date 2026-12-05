@@ -46,6 +46,10 @@ class FuzzyOperations {
           resultPoints, 'resultPoints', 'At least 3 points are required.');
     }
 
+    if (a.k1 != null && a.k2 != null && b.k1 != null && b.k2 != null) {
+      return _combineFisher(a, b, operation, resultPoints);
+    }
+
     final pairs = <_OperationPoint>[];
     var minResult = double.infinity;
     var maxResult = -double.infinity;
@@ -123,6 +127,104 @@ class FuzzyOperations {
       label: '${a.label} ${operation.symbol} ${b.label}',
       points: resultGrid,
     );
+  }
+
+  static FuzzyNumber _combineFisher(
+    FuzzyNumber a,
+    FuzzyNumber b,
+    FuzzyOperation operation,
+    int resultPoints,
+  ) {
+    final floor = math.max(1e-10, b.maxX * 1e-5);
+    final peak = operation == FuzzyOperation.divide && b.peakX < floor
+        ? b.membershipAt(floor)
+        : 1.0;
+    if (peak <= 0) {
+      throw StateError('Не удалось вычислить результат операции.');
+    }
+
+    final cuts = List.generate(resultPoints, (i) {
+      final t = i / (resultPoints - 1);
+      final alpha = peak * t * t;
+      final bounds = _fisherResultCut(a, b, operation, floor, alpha);
+      return (alpha: alpha, start: bounds.start, end: bounds.end);
+    });
+    final support = cuts.first;
+    final top = cuts.last;
+    final center = top.start + (top.end - top.start) / 2;
+    final leftCount = center == support.start
+        ? 0
+        : center == support.end
+            ? resultPoints - 1
+            : resultPoints ~/ 2;
+    final rightCount = resultPoints - 1 - leftCount;
+    if (support.end <= support.start ||
+        !(support.end - support.start).isFinite) {
+      throw StateError('Интервал результата выходит за числовой диапазон.');
+    }
+
+    final points = <FuzzyPoint>[];
+    for (var i = 0; i < resultPoints; i++) {
+      final span =
+          i < leftCount ? support.start - center : support.end - center;
+      final count = i < leftCount ? leftCount : rightCount;
+      final t = count == 0 ? 0.0 : (i - leftCount).abs() / count;
+      final x = i == 0
+          ? support.start
+          : i == resultPoints - 1
+              ? support.end
+              : center + span * t * t * t;
+      final beforePeak = x < top.start;
+      var lo = 0;
+      var hi = cuts.length - 1;
+      while (hi - lo > 1) {
+        final mid = (lo + hi) ~/ 2;
+        final cut = cuts[mid];
+        if (beforePeak ? x >= cut.start : x <= cut.end) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      final x0 = beforePeak ? cuts[lo].start : cuts[lo].end;
+      final x1 = beforePeak ? cuts[hi].start : cuts[hi].end;
+      final fraction = x0 == x1 ? 0.0 : ((x - x0) / (x1 - x0)).clamp(0.0, 1.0);
+      final membership = x >= top.start && x <= top.end
+          ? peak
+          : cuts[lo].alpha + fraction * (cuts[hi].alpha - cuts[lo].alpha);
+      points.add(FuzzyPoint(x, membership));
+    }
+    return FuzzyNumber(
+        label: '${a.label} ${operation.symbol} ${b.label}', points: points);
+  }
+
+  static ({double start, double end}) _fisherResultCut(
+    FuzzyNumber a,
+    FuzzyNumber b,
+    FuzzyOperation operation,
+    double floor,
+    double alpha,
+  ) {
+    final left = a.alphaCutBounds(alpha)!;
+    final right = b.alphaCutBounds(alpha)!;
+    return switch (operation) {
+      FuzzyOperation.add => (
+          start: left.start + right.start,
+          end: left.end + right.end
+        ),
+      FuzzyOperation.subtract => (
+          start: left.start - right.end,
+          end: left.end - right.start
+        ),
+      FuzzyOperation.multiply => (
+          start: left.start * right.start,
+          end: left.end * right.end
+        ),
+      FuzzyOperation.divide => (
+          start: left.start / math.max(floor, right.end),
+          end: left.end / math.max(floor, right.start),
+        ),
+    };
   }
 
   static void _interpolateEmptyBuckets(List<double> values) {
